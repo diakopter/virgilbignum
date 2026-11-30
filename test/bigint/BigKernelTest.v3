@@ -1,0 +1,60 @@
+// Copyright 2026 Virgil authors. All rights reserved.
+// See LICENSE for details of Apache 2.0 license.
+
+def KT = LibTests.register("BigKernel", _, _);
+def KX = [
+	KT("fft_toom3_mullow_divscaled", test_fft_toom_mullow),
+	()
+];
+
+def kernRand(words: int, seed: u32) -> BigUint {
+	var a = Array<u32>.new(words), x = seed;
+	for (i < words) { x ^= x << 13; x ^= x >> 17; x ^= x << 5; a[i] = x; }
+	if (words > 0 && a[words - 1] == 0) a[words - 1] = 0x80000001u;
+	return BigUints.canon(a);
+}
+
+def test_fft_toom_mullow(t: LibTest) {
+	// Schönhage-Strassen Fermat-ring FFT + Toom-3 + scratch Karatsuba + Mulders mulLow/mulMid + divOnly.
+	for (w in [15, 35, 36, 53, 96]) {
+		var a = kernRand(w, 0xCAFE0000u + u32.!(w)), b = kernRand(w, 0xBABE0000u + u32.!(w * 3));
+		var p = a.mul(b), s = a.sq();
+		t.assert(a.add(b).sq().eq(s.add(p.shl(1)).add(b.sq())));
+		if (w == 35 || w == 96) t.assert(BigFft.mul(a, b).eq(p) && BigFft.sq(a).eq(s));
+	}
+	// Overlap-add unbalanced NTT (210 x 98 limbs) cross-checked against Fermat FFT.
+	var ua = kernRand(210, 0x13579BDFu), ub = kernRand(98, 0x2468ACE1u);
+	t.assert(BigNtt.mul(ua, ub).eq(BigFft.mul(ua, ub)) && ua.mul(ub).eq(ub.mul(ua)));
+
+	// Max-carry all-0xFFFFFFFFu across Karatsuba (25 limbs) and Toom-3 (45 limbs) + Fermat FFT.
+	for (bits in [800, 1440]) {
+		var f = BigUints.ONE.shl(bits).sub(BigUints.ONE);
+		var expSq = BigUints.ONE.shl(bits * 2).sub(BigUints.ONE.shl(bits + 1)).addU32(1u);
+		t.assert(f.sq().eq(expSq));
+		if (bits == 800) t.assert(BigFft.sq(f).eq(expSq));
+	}
+	// Unbalanced Toom-3 (48 x 25) and sliced (120 x 19) commutativity + distributivity.
+	var t48 = kernRand(48, 0x11112222u), t25 = kernRand(25, 0x33334444u), t19 = kernRand(19, 0x55556666u);
+	t.assert(t48.mul(t25.add(t19)).eq(t48.mul(t25).add(t48.mul(t19))));
+	var s120 = kernRand(120, 0x77778888u);
+	t.assert(s120.mul(t19).eq(t19.mul(s120)));
+
+	// Mulders mulLow & mulMid exactness across all thresholds.
+	var ma = kernRand(70, 0xAAAABBBBu), mb = kernRand(68, 0xCCCCDDDDu), full = ma.mul(mb);
+	for (kw in [1, 7, 20, 21, 35, 64, 130]) {
+		var lo = BigUints.canon(BigMul.mulLow(ma.limbs, ma.wordLen(), mb.limbs, mb.wordLen(), kw));
+		t.assert(lo.eq(Big2Adic.mod2k(full, kw * 32)));
+	}
+	t.assert(BigMul.mulMid(ma, mb, 15, 29).eq(Big2Adic.mod2k(full.shr(15 * 32), 29 * 32)));
+
+	// Truncated divisor-scaling divRem and O(M(delta)) divOnly on 128-limb divisor.
+	var dBig = kernRand(128, 0x98765432u);
+	for (qw in [2, 5, 20]) {
+		var qExp = kernRand(qw, 0xABCDEF00u + u32.!(qw)), rExp = dBig.sub(BigUints.fromU32(7u));
+		var num = qExp.mul(dBig).add(rExp);
+		var qr = num.divRem(dBig);
+		t.assert(qr.0.eq(qExp) && qr.1.eq(rExp) && num.div(dBig).eq(qExp));
+		var exactM = qExp.mul(dBig);
+		t.assert(exactM.div(dBig).eq(qExp) && exactM.sub(BigUints.ONE).div(dBig).eq(qExp.sub(BigUints.ONE)));
+	}
+}

@@ -17,15 +17,19 @@ base_srcs=(
     "$root"/lib/math/*.v3
 )
 core_tests=("$dir"/BigUintTest.v3 "$dir"/BigIntTest.v3)
-ext_tests=("$dir"/BigExtTest.v3 "$dir"/BigTheoryTest.v3)
+ext_tests=("$dir"/BigExtTest.v3 "$dir"/BigTheoryTest.v3 "$dir"/BigKernelTest.v3)
 all_srcs=("${base_srcs[@]}" "${core_tests[@]}" "${ext_tests[@]}")
 
 timeout 2s v3i "${base_srcs[@]}" "${core_tests[@]}" -fatal >/dev/null
-timeout 2s v3i "${base_srcs[@]}" "${ext_tests[@]}" -fatal >/dev/null
+for tf in "${ext_tests[@]}"; do
+    timeout 2s v3i "${base_srcs[@]}" "$tf" -fatal >/dev/null
+done
 printf 'v3i        17/17 Big* tests ok\n'
 
 timeout 2s v3i -ra "${base_srcs[@]}" "${core_tests[@]}" -fatal >/dev/null
-timeout 2s v3i -ra "${base_srcs[@]}" "${ext_tests[@]}" -fatal >/dev/null
+for tf in "${ext_tests[@]}"; do
+    timeout 2s v3i -ra "${base_srcs[@]}" "$tf" -fatal >/dev/null
+done
 printf 'v3i -ra    17/17 Big* tests ok\n'
 
 timeout 2s v3c-x86-64-linux -heap-size=256m -program-name=BigIntLibTests -output="$build" "${all_srcs[@]}"
