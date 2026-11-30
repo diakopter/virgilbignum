@@ -1,0 +1,137 @@
+// Copyright 2026 Virgil authors. All rights reserved.
+// See LICENSE for details of Apache 2.0 license.
+
+// Arbitrary-precision signed integers with canonical sign-magnitude representation (0 has !isNeg).
+type BigInt(isNeg: bool, mag: BigUint) #unboxed {
+	def isZero() -> bool { return mag.isZero(); }
+	def isPos() -> bool { return !isNeg && !mag.isZero(); }
+	def isOdd() -> bool { return mag.isOdd(); }
+	def signum() -> int { return if(mag.isZero(), 0, if(isNeg, -1, 1)); }
+	def bitLen() -> int { return mag.bitLen(); }
+	def abs() -> BigInt { return BigInt(false, mag); }
+	def neg() -> BigInt { return BigInts.of(!isNeg, mag); }
+
+	def toI32() -> int {
+		var u = mag.toU32();
+		return int.view(if(isNeg, 0u - u, u));
+	}
+	def toI64() -> long {
+		var u = mag.toU64();
+		return long.view(if(isNeg, 0uL - u, u));
+	}
+	def cmp(b: BigInt) -> int {
+		var sa = signum(), sb = b.signum();
+		if (sa != sb) return if(sa < sb, -1, 1);
+		if (sa == 0) return 0;
+		var mc = mag.cmp(b.mag);
+		return if(isNeg, 0 - mc, mc);
+	}
+	def eq(b: BigInt) -> bool { return cmp(b) == 0; }
+	def min(b: BigInt) -> BigInt { return if(cmp(b) <= 0, this, b); }
+	def max(b: BigInt) -> BigInt { return if(cmp(b) >= 0, this, b); }
+
+	def add(b: BigInt) -> BigInt {
+		if (mag.isZero()) return b;
+		if (b.mag.isZero()) return this;
+		if (isNeg == b.isNeg) return BigInts.of(isNeg, mag.add(b.mag));
+		var sd = mag.subAbs(b.mag);
+		return BigInts.of(if(sd.0, b.isNeg, isNeg), sd.1);
+	}
+	def sub(b: BigInt) -> BigInt { return add(b.neg()); }
+	def mul(b: BigInt) -> BigInt { return BigInts.of(isNeg != b.isNeg, mag.mul(b.mag)); }
+	def sq() -> BigInt { return BigInt(false, mag.sq()); }
+	def pow(exp: u32) -> BigInt {
+		if (exp == 0) return BigInts.ONE;
+		if (mag.isZero()) return BigInts.ZERO;
+		var negOut = isNeg && ((exp & 1u) != 0);
+		if (mag.isOne()) return if(negOut, BigInts.NEG_ONE, BigInts.ONE);
+		return BigInts.of(negOut, mag.pow(exp));
+	}
+	// Arithmetic shifts: shl(s) = this * 2^s; shr(s) = floor(this / 2^s), matching Virgil signed >>.
+	def shl(s: int) -> BigInt {
+		if (s < 0) return shr(0 - s);
+		return BigInts.of(isNeg, mag.shl(s));
+	}
+	def shr(s: int) -> BigInt {
+		if (s < 0) return shl(0 - s);
+		if (s == 0 || mag.isZero()) return this;
+		if (!isNeg) return BigInt(false, mag.shr(s));
+		return BigInt(true, mag.sub(BigUints.ONE).shr(s).addU32(1u));
+	}
+	// Infinite-precision two's-complement bitwise operations (-m == ~(m - 1)).
+	def testBit(idx: int) -> u1 {
+		if (idx < 0) return 0;
+		if (!isNeg) return mag.bit(idx);
+		var tz = mag.ctz();
+		return if(idx < tz, 0, if(idx == tz, 1, u1.view(1u ^ mag.bit(idx))));
+	}
+	def bitNot() -> BigInt { return add(BigInts.ONE).neg(); }
+	def bitAnd(b: BigInt) -> BigInt {
+		var ua = BigInts.tcMag(this), ub = BigInts.tcMag(b);
+		if (!isNeg && !b.isNeg) return BigInt(false, ua.bitAnd(ub));
+		if (!isNeg && b.isNeg) return BigInt(false, ua.bitAndNot(ub));
+		if (isNeg && !b.isNeg) return BigInt(false, ub.bitAndNot(ua));
+		return BigInt(true, ua.bitOr(ub).addU32(1u));
+	}
+	def bitOr(b: BigInt) -> BigInt {
+		var ua = BigInts.tcMag(this), ub = BigInts.tcMag(b);
+		if (!isNeg && !b.isNeg) return BigInt(false, ua.bitOr(ub));
+		if (!isNeg && b.isNeg) return BigInt(true, ub.bitAndNot(ua).addU32(1u));
+		if (isNeg && !b.isNeg) return BigInt(true, ua.bitAndNot(ub).addU32(1u));
+		return BigInt(true, ua.bitAnd(ub).addU32(1u));
+	}
+	def bitXor(b: BigInt) -> BigInt {
+		var ua = BigInts.tcMag(this), ub = BigInts.tcMag(b);
+		if (isNeg == b.isNeg) return BigInt(false, ua.bitXor(ub));
+		return BigInt(true, ua.bitXor(ub).addU32(1u));
+	}
+
+	// Truncated-toward-zero division matching Virgil int/long / and %: this == q * d + r, sign(r) == sign(this).
+	def divRem(d: BigInt) -> (BigInt, BigInt) {
+		var qr = mag.divRem(d.mag);
+		return (BigInts.of(isNeg != d.isNeg, qr.0), BigInts.of(isNeg, qr.1));
+	}
+	def div(d: BigInt) -> BigInt { return divRem(d).0; }
+	def rem(d: BigInt) -> BigInt { return divRem(d).1; }
+
+	// Euclidean division: this == q * d + r with 0 <= r < |d|.
+	def divMod(d: BigInt) -> (BigInt, BigUint) {
+		var qr = mag.divRem(d.mag);
+		if (!isNeg || qr.1.isZero()) return (BigInts.of(isNeg != d.isNeg, qr.0), qr.1);
+		return (BigInts.of(!d.isNeg, qr.0.addU32(1u)), d.mag.sub(qr.1));
+	}
+	def modEuclid(d: BigUint) -> BigUint { return divMod(BigInts.fromUint(d)).1; }
+
+	def gcd(b: BigInt) -> BigUint { return BigGcd.gcd(mag, b.mag); }
+	def egcd(b: BigInt) -> (BigUint, BigInt, BigInt) { return BigGcd.egcd(this, b); }
+	def modInv(m: BigUint) -> (bool, BigUint) { return BigGcd.modInv(this, m); }
+	def kronecker(n: BigInt) -> int { return BigJacobi.kronecker(this, n); }
+	def toString() -> string { return BigFmt.toDecSigned(this); }
+	def toRadix(base: int) -> string { return BigFmt.toRadixSigned(this, base); }
+	def toHex() -> string { return BigFmt.toHexSigned(this); }
+}
+
+component BigInts {
+	def ZERO = BigInt(false, BigUints.ZERO);
+	def ONE = BigInt(false, BigUints.ONE);
+	def NEG_ONE = BigInt(true, BigUints.ONE);
+	def TWO = BigInt(false, BigUints.TWO);
+	def TEN = BigInt(false, BigUints.TEN);
+
+	def tcMag(x: BigInt) -> BigUint { return if(x.isNeg, x.mag.sub(BigUints.ONE), x.mag); }
+	def of(neg: bool, mag: BigUint) -> BigInt { return BigInt(neg && !mag.isZero(), mag); }
+	def fromUint(v: BigUint) -> BigInt { return BigInt(false, v); }
+	def fromU32(v: u32) -> BigInt { return BigInt(false, BigUints.fromU32(v)); }
+	def fromU64(v: u64) -> BigInt { return BigInt(false, BigUints.fromU64(v)); }
+	def fromInt(v: int) -> BigInt {
+		if (v == 0) return ZERO;
+		return if(v < 0, BigInt(true, BigUints.fromU32(u32.view(0 - v))), BigInt(false, BigUints.fromU32(u32.view(v))));
+	}
+	def fromLong(v: long) -> BigInt {
+		if (v == 0) return ZERO;
+		return if(v < 0, BigInt(true, BigUints.fromU64(u64.view(0L - v))), BigInt(false, BigUints.fromU64(u64.view(v))));
+	}
+	def parseDec(s: Range<byte>, pos: int) -> (int, BigInt) { return BigFmt.parseDecimal(s, pos); }
+	def parseRadix(s: Range<byte>, pos: int, base: int) -> (int, BigInt) { return BigFmt.parseRadix(s, pos, base); }
+	def parse(s: Range<byte>, pos: int) -> (int, BigInt) { return BigFmt.parseAuto(s, pos); }
+}

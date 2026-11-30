@@ -1,0 +1,97 @@
+// Copyright 2026 Virgil authors. All rights reserved.
+// See LICENSE for details of Apache 2.0 license.
+
+// Exact 3-prime Number-Theoretic Transform over u32 limbs + 96-bit Garner CRT: O(L log L) mul/sq up to 2^21 limbs.
+// Primes: P0 = 998244353 (119*2^23+1), P1 = 469762049 (7*2^26+1), P2 = 167772161 (5*2^25+1), primitive root g = 3.
+component BigNtt {
+	def P0: u32 = 998244353u;
+	def P1: u32 = 469762049u;
+	def P2: u32 = 167772161u;
+	private def INV01: u64 = u64.!(powMod(P0 % P1, P1 - 2u, P1));
+	private def M01: u64 = u64.!(P0) * u64.!(P1);
+	private def INV012: u64 = u64.!(powMod(u32.!(M01 % u64.!(P2)), P2 - 2u, P2));
+
+	def powMod(base: u32, exp: u32, modP: u32) -> u32 {
+		var acc = 1uL, b = u64.!(base % modP), m = u64.!(modP), e = exp;
+		while (e != 0) {
+			if ((e & 1u) != 0) acc = (acc * b) % m;
+			b = (b * b) % m;
+			e >>= 1;
+		}
+		return u32.view(acc);
+	}
+	private def ntt(a: Array<u32>, inv: bool, modP: u32) {
+		var n = a.length, j = 0, m = u64.!(modP);
+		for (i = 1; i < n; i++) {
+			var bit = n >> 1;
+			while ((j & bit) != 0) { j ^= bit; bit >>= 1; }
+			j ^= bit;
+			if (i < j) { var t = a[i]; a[i] = a[j]; a[j] = t; }
+		}
+		for (len = 2; len <= n; len <<= 1) {
+			var half = len >> 1;
+			var wLen = powMod(3u, (modP - 1u) / u32.!(len), modP);
+			if (inv) wLen = powMod(wLen, modP - 2u, modP);
+			var wl = u64.!(wLen);
+			for (i = 0; i < n; i += len) {
+				var w = 1uL;
+				for (k < half) {
+					var u = a[i + k], v = u32.view((u64.!(a[i + k + half]) * w) % m);
+					var s = u + v; a[i + k] = if(s >= modP, s - modP, s);
+					var d = if(u >= v, u - v, u + modP - v); a[i + k + half] = d;
+					w = (w * wl) % m;
+				}
+			}
+		}
+		if (inv) {
+			var invN = u64.!(powMod(u32.!(n), modP - 2u, modP));
+			for (i < n) a[i] = u32.view((u64.!(a[i]) * invN) % m);
+		}
+	}
+	private def convPrime(a: Range<u32>, wa: int, b: Range<u32>, wb: int, n: int, modP: u32) -> Array<u32> {
+		var fa = Array<u32>.new(n), m = u64.!(modP);
+		for (i < wa) fa[i] = a[i] % modP;
+		ntt(fa, false, modP);
+		if (b == null) {
+			for (i < n) { var v = u64.!(fa[i]); fa[i] = u32.view((v * v) % m); }
+		} else {
+			var fb = Array<u32>.new(n);
+			for (i < wb) fb[i] = b[i] % modP;
+			ntt(fb, false, modP);
+			for (i < n) fa[i] = u32.view((u64.!(fa[i]) * u64.!(fb[i])) % m);
+		}
+		ntt(fa, true, modP);
+		return fa;
+	}
+	private def crtCombine(c0: Array<u32>, c1: Array<u32>, c2: Array<u32>, outLen: int) -> Array<u32> {
+		var out = Array<u32>.new(outLen + 2), carry = 0uL;
+		var p0 = u64.!(P0), p1 = u64.!(P1), p2 = u64.!(P2);
+		var mLo = u64.!(u32.view(M01)), mHi = M01 >> 32;
+		for (i < outLen) {
+			var r0 = u64.!(c0[i]), r1 = u64.!(c1[i]), r2 = u64.!(c2[i]);
+			var u1 = ((r1 + p1 - (r0 % p1)) * INV01) % p1;
+			var c01 = r0 + u1 * p0;
+			var u2 = ((r2 + p2 - (c01 % p2)) * INV012) % p2;
+			var s0 = u64.!(u32.view(c01)) + u64.!(u32.view(carry)) + u2 * mLo;
+			out[i] = u32.view(s0);
+			carry = (s0 >> 32) + (c01 >> 32) + (carry >> 32) + u2 * mHi;
+		}
+		out[outLen] = u32.view(carry);
+		out[outLen + 1] = u32.view(carry >> 32);
+		return out;
+	}
+	private def nextPow2(v: int) -> int { var n = 1; while (n < v) n <<= 1; return n; }
+
+	def mulRange(a: Range<u32>, wa: int, b: Range<u32>, wb: int) -> Array<u32> {
+		if (wa == 0 || wb == 0) return BigUints.NO_LIMBS;
+		var outLen = wa + wb, n = nextPow2(outLen);
+		return crtCombine(convPrime(a, wa, b, wb, n, P0), convPrime(a, wa, b, wb, n, P1), convPrime(a, wa, b, wb, n, P2), outLen);
+	}
+	def sqRange(a: Range<u32>, wa: int) -> Array<u32> {
+		if (wa == 0) return BigUints.NO_LIMBS;
+		var outLen = wa << 1, n = nextPow2(outLen);
+		return crtCombine(convPrime(a, wa, null, 0, n, P0), convPrime(a, wa, null, 0, n, P1), convPrime(a, wa, null, 0, n, P2), outLen);
+	}
+	def mul(a: BigUint, b: BigUint) -> BigUint { return BigUints.canon(mulRange(a.limbs, a.wordLen(), b.limbs, b.wordLen())); }
+	def sq(a: BigUint) -> BigUint { return BigUints.canon(sqRange(a.limbs, a.wordLen())); }
+}

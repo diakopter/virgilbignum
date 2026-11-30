@@ -1,0 +1,132 @@
+// Copyright 2026 Virgil authors. All rights reserved.
+// See LICENSE for details of Apache 2.0 license.
+
+def IT = LibTests.register("BigInt", _, _);
+def IX = [
+	IT("signed_ring_and_div", test_int_signed),
+	IT("hgcd_egcd_modinv", test_int_hgcd),
+	IT("fmt_subquadratic", test_int_fmt),
+	()
+];
+
+def randSigned(words: int, neg: bool, seed: u32) -> BigInt {
+	var a = Array<u32>.new(words), x = seed;
+	for (i < words) { x ^= x << 13; x ^= x >> 17; x ^= x << 5; a[i] = x; }
+	if (words > 0 && a[words - 1] == 0) a[words - 1] = 0x80000001u;
+	return BigInts.of(neg, BigUints.canon(a));
+}
+
+def assertIntEq(t: LibTest, exp: BigInt, got: BigInt) {
+	if (!exp.eq(got)) t.fail2("expected %s, got %s", exp.toString(), got.toString());
+}
+
+def test_int_signed(t: LibTest) {
+	var z = BigInts.ZERO;
+	t.assert(!z.neg().isNeg);
+	t.assert(!z.mul(BigInts.NEG_ONE).isNeg);
+	t.asserteq(int.min, BigInts.fromInt(int.min).toI32());
+	t.asserteq(int.max, BigInts.fromInt(int.max).toI32());
+	t.asserteq(long.min, BigInts.fromLong(long.min).toI64());
+	t.asserteq(long.max, BigInts.fromLong(long.max).toI64());
+	t.assert_string("-2147483648", BigInts.fromInt(int.min).toString());
+	t.assert_string("-9223372036854775808", BigInts.fromLong(long.min).toString());
+
+	var vals: Array<long> = [-9223372036854775807L, -4294967297L, -4294967296L, -17L, -3L, -1L, 0L, 1L, 3L, 17L, 4294967296L];
+	for (av in vals) {
+		var ba = BigInts.fromLong(av);
+		t.asserteq(av >> 1, ba.shr(1).toI64());
+		t.asserteq(av >> 33, ba.shr(33).toI64());
+		for (bv in vals) {
+			var bb = BigInts.fromLong(bv);
+			t.asserteq(av < bv, ba.cmp(bb) < 0);
+			if (bv != 0 && !(av == long.min && bv == -1L)) {
+				var qr = ba.divRem(bb);
+				t.asserteq(av / bv, qr.0.toI64());
+				t.asserteq(av % bv, qr.1.toI64());
+				var dm = ba.divMod(bb);
+				assertIntEq(t, ba, dm.0.mul(bb).add(BigInts.fromUint(dm.1)));
+				t.assert(dm.1.cmp(bb.mag) < 0);
+			}
+		}
+	}
+	var a = randSigned(18, true, 0xCAFE1234u), b = randSigned(18, false, 0xFACE5678u), c = randSigned(11, true, 0xDEAD9999u);
+	assertIntEq(t, a.add(b).mul(c), a.mul(c).add(b.mul(c)));
+	assertIntEq(t, BigInts.NEG_ONE, BigInts.NEG_ONE.pow(999999u));
+	assertIntEq(t, BigInts.ONE, BigInts.NEG_ONE.pow(999998u));
+}
+
+def test_int_hgcd(t: LibTest) {
+	t.assert(BigGcd.gcd(BigUints.ZERO, BigUints.fromU32(42u)).eq(BigUints.fromU32(42u)));
+	t.assert(BigGcd.lcm(BigUints.fromU32(12u), BigUints.fromU32(18u)).eq(BigUints.fromU32(36u)));
+
+	// Worst-case Fibonacci sequence up to F_2000 (~1,388 bits) to stress Möller Half-GCD.
+	var f0 = BigUints.ZERO, f1 = BigUints.ONE;
+	for (i < 2000) { var fn = f0.add(f1); f0 = f1; f1 = fn; }
+	t.assert(BigGcd.gcd(f1, f0).isOne());
+	var bezFib = BigGcd.egcdUint(f1, f0);
+	t.assert(bezFib.0.isOne());
+	assertIntEq(t, BigInts.ONE, BigInts.fromUint(f1).mul(bezFib.1).add(BigInts.fromUint(f0).mul(bezFib.2)));
+
+	// 512-bit hidden common divisor across all 4 sign quadrants.
+	var gSecret = randSigned(16, false, 0xBADC0FFEu).mag.setBit(0);
+	var uBase = f1.mul(gSecret), vBase = f0.mul(gSecret);
+	t.assert(BigGcd.gcd(uBase, vBase).eq(gSecret));
+	for (sa < 2) for (sb < 2) {
+		var saI = BigInts.of(sa == 1, uBase), sbI = BigInts.of(sb == 1, vBase);
+		var eg = saI.egcd(sbI);
+		t.assert(eg.0.eq(gSecret));
+		assertIntEq(t, BigInts.fromUint(gSecret), saI.mul(eg.1).add(sbI.mul(eg.2)));
+	}
+
+	// Near-equal and huge-quotient adversarial pairs.
+	var p1024 = BigUints.ONE.shl(1024);
+	var nearA = p1024.addU32(1u), nearB = p1024.sub(BigUints.ONE);
+	var egNear = BigInts.fromUint(nearA).egcd(BigInts.fromUint(nearB));
+	assertIntEq(t, BigInts.fromUint(egNear.0), BigInts.fromUint(nearA).mul(egNear.1).add(BigInts.fromUint(nearB).mul(egNear.2)));
+
+	var m521 = BigUints.ONE.shl(521).sub(BigUints.ONE);
+	var invRes = BigInts.fromInt(-1234567).modInv(m521);
+	t.assert(invRes.0);
+	var checkProd = BigInts.fromInt(-1234567).mul(BigInts.fromUint(invRes.1)).modEuclid(m521);
+	t.assert(checkProd.isOne());
+	t.assert(!BigInts.fromU32(6u).modInv(BigUints.fromU32(9u)).0);
+	t.assert(BigInts.fromU32(5u).modInv(BigUints.ONE).0);
+}
+
+def test_int_fmt(t: LibTest) {
+	var zDec = BigInts.parseDec("-0", 0);
+	t.asserteq(2, zDec.0);
+	t.assert(zDec.1.isZero() && !zDec.1.isNeg);
+
+	var padDec = BigUints.parseDec("00000000000000000000042!", 0);
+	t.asserteq(23, padDec.0);
+	t.asserteq(42u, padDec.1.toU32());
+
+	var ten = BigUints.TEN, cur = BigUints.ONE;
+	for (e < 45) {
+		var s = cur.toString(), pr = BigUints.parseDec(s, 0);
+		t.asserteq(s.length, pr.0);
+		t.assert(cur.eq(pr.1));
+		cur = cur.mul(ten);
+	}
+
+	// 10,000-bit (~3,011 decimal digits) power-tree round-trip: -(3^6309 - 7^3560).
+	var huge = BigInts.fromInt(3).pow(6309u).sub(BigInts.fromInt(7).pow(3560u)).neg();
+	t.assert(huge.bitLen() > 9990);
+	var decStr = huge.toString();
+	var decParsed = BigInts.parseDec(decStr, 0);
+	t.asserteq(decStr.length, decParsed.0);
+	assertIntEq(t, huge, decParsed.1);
+
+	var hexStr = BigFmt.to0xHexSigned(huge);
+	var hexParsed = BigInts.parse(hexStr, 0);
+	t.asserteq(hexStr.length, hexParsed.0);
+	assertIntEq(t, huge, hexParsed.1);
+
+	var bVal = randSigned(12, false, 0x778899AAu).mag;
+	var binStr = BigFmt.toBin(bVal), binParsed = BigUints.parseBin(binStr, 0);
+	t.asserteq(binStr.length, binParsed.0);
+	t.assert(bVal.eq(binParsed.1));
+	t.assert(BigInts.parse("-0b101101", 0).1.eq(BigInts.fromInt(-45)));
+	t.assert(BigInts.parse("xyz", 0).0 <= 0);
+}

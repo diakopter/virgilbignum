@@ -1,0 +1,136 @@
+// Copyright 2026 Virgil authors. All rights reserved.
+// See LICENSE for details of Apache 2.0 license.
+
+// Sub-quadratic O(M(k)) 2-adic Hensel arithmetic (mod 2^k), Jebelean (1993) divExact, and Montgomery (1985) BigMont.
+component Big2Adic {
+	def mod2k(x: BigUint, k: int) -> BigUint {
+		if (k <= 0 || x.isZero()) return BigUints.ZERO;
+		if (x.bitLen() <= k) return x;
+		var nw = (k + 31) >> 5, r = Array<u32>.new(nw), xl = x.limbs, wx = x.wordLen();
+		var lim = if(wx < nw, wx, nw);
+		for (i < lim) r[i] = xl[i];
+		var rem = k & 31;
+		if (rem != 0) r[nw - 1] &= (1u << u5.view(rem)) - 1u;
+		return BigUints.canon(r);
+	}
+	def addMod2k(a: BigUint, b: BigUint, k: int) -> BigUint { return mod2k(mod2k(a, k).add(mod2k(b, k)), k); }
+	def subMod2k(a: BigUint, b: BigUint, k: int) -> BigUint {
+		if (k <= 0) return BigUints.ZERO;
+		var ma = mod2k(a, k), mb = mod2k(b, k);
+		return if(ma.cmp(mb) >= 0, ma.sub(mb), mod2k(BigUints.ONE.shl(k).add(ma).sub(mb), k));
+	}
+	def mulMod2k(a: BigUint, b: BigUint, k: int) -> BigUint { return mod2k(mod2k(a, k).mul(mod2k(b, k)), k); }
+	def powMod2k(base: BigUint, exp: u32, k: int) -> BigUint {
+		if (k <= 0) return BigUints.ZERO;
+		if (exp == 0) return BigUints.ONE;
+		var eb = BigUints.bitLen32(exp), b = mod2k(base, k), acc = b;
+		for (i = eb - 2; i >= 0; i--) {
+			acc = mulMod2k(acc, acc, k);
+			if (((exp >> u5.view(i)) & 1u) != 0) acc = mulMod2k(acc, b, k);
+		}
+		return acc;
+	}
+	// Quadratic Hensel lifting x' = x * (2 - a * x) mod 2^{2p} for odd a.
+	def inv2Adic(a: BigUint, k: int) -> (bool, BigUint) {
+		if (k <= 0) return (true, BigUints.ZERO);
+		if (!a.isOdd()) return (false, BigUints.ZERO);
+		var av = a.toU64(), x64 = 1uL;
+		for (i < 6) x64 *= 2uL - av * x64;
+		if (k <= 64) {
+			var mask = if(k == 64, ~0uL, (1uL << u6.view(k)) - 1uL);
+			return (true, BigUints.fromU64(x64 & mask));
+		}
+		var p = 64, x = BigUints.fromU64(x64);
+		while (p < k) {
+			var q = if(p * 2 > k, k, p * 2);
+			x = mulMod2k(x, subMod2k(BigUints.TWO, mulMod2k(a, x, q), q), q);
+			p = q;
+		}
+		return (true, x);
+	}
+	// Division-free 2-adic square root sqrt(a) mod 2^k via inverse-sqrt Hensel y' = y * (3 - u * y^2) / 2.
+	def sqrt2Adic(a: BigUint, k: int) -> (bool, BigUint) {
+		if (k <= 0) return (true, BigUints.ZERO);
+		var a0 = mod2k(a, k);
+		if (a0.isZero()) return (true, BigUints.ZERO);
+		var v = a0.ctz();
+		if ((v & 1) != 0) return (false, BigUints.ZERO);
+		var m = v >> 1, u = a0.shr(v), kp = k - v;
+		if (kp == 1) return (true, mod2k(BigUints.ONE.shl(m), k));
+		if (kp == 2) return if((u.toU32() & 3u) != 1u, (false, BigUints.ZERO), (true, mod2k(BigUints.ONE.shl(m), k)));
+		if ((u.toU32() & 7u) != 1u) return (false, BigUints.ZERO);
+		var p = 4, y = BigUints.fromU32(if((u.toU32() & 15u) == 1u, 1u, 3u)), three = BigUints.fromU32(3u);
+		while (p < kp) {
+			var q = if(2 * p - 2 > kp, kp, 2 * p - 2);
+			var term = mulMod2k(u, mulMod2k(y, y, q + 1), q + 1);
+			y = mulMod2k(y, subMod2k(three, term, q + 1).shr(1), q);
+			p = q;
+		}
+		var s = mulMod2k(u, y, kp), sAlt = subMod2k(BigUints.ZERO, s, kp);
+		return (true, mod2k(s.min(sAlt).shl(m), k));
+	}
+	// Unique odd r-th root a^{1/r} mod 2^k for odd r >= 1 and odd a via y' = y * (1 + r^{-1}*(1 - a*y^r)).
+	def rootOdd2Adic(a: BigUint, r: u32, k: int) -> (bool, BigUint) {
+		if ((r & 1u) == 0 || !a.isOdd()) return (false, BigUints.ZERO);
+		if (k <= 0) return (true, BigUints.ZERO);
+		if (r == 1u) return (true, mod2k(a, k));
+		var rInv = inv2Adic(BigUints.fromU32(r), k).1, p = 1, y = BigUints.ONE;
+		while (p < k) {
+			var q = if(p * 2 > k, k, p * 2);
+			var ayR = mulMod2k(a, powMod2k(y, r, q), q);
+			var delta = mulMod2k(mod2k(rInv, q), subMod2k(BigUints.ONE, ayR, q), q);
+			y = mulMod2k(y, addMod2k(BigUints.ONE, delta, q), q);
+			p = q;
+		}
+		return (true, mulMod2k(a, powMod2k(y, r - 1u, k), k));
+	}
+	// Jebelean (1993) exact division a / d when d | a: O(M(W - D)) LSB-first 2-adic multiplication.
+	def divExact(a: BigUint, d: BigUint) -> BigUint {
+		var wd = d.wordLen();
+		if (wd == 0) return BigUints.fromU32(1u / u32.!(wd));
+		if (a.isZero()) return BigUints.ZERO;
+		var v = d.ctz(), a1 = a.shr(v), d1 = d.shr(v);
+		if (d1.isOne()) return a1;
+		var kq = a1.bitLen() - d1.bitLen() + 1;
+		if (kq <= 0) return BigUints.ZERO;
+		return mulMod2k(a1, inv2Adic(d1, kq).1, kq);
+	}
+}
+
+// Montgomery (1985) modular arithmetic for odd moduli N with radix R = 2^{32*wd} and O(M(L)) Hensel precomputation.
+class BigMont(modN: BigUint) {
+	def wd: int = modN.wordLen();
+	def rBits: int = wd * 32;
+	var nPrime: BigUint;
+	var r2: BigUint;
+
+	new() {
+		if (!modN.isOdd()) { var z = 1u / u32.!(if(wd == 0, 0, int.!(modN.toU32() & 1u))); }
+		nPrime = Big2Adic.subMod2k(BigUints.ZERO, Big2Adic.inv2Adic(modN, rBits).1, rBits);
+		r2 = BigMod.new(modN).mod(BigUints.ONE.shl(rBits * 2));
+	}
+	def redc(t: BigUint) -> BigUint {
+		var m = Big2Adic.mulMod2k(t, nPrime, rBits);
+		var u = t.add(m.mul(modN)).shr(rBits);
+		return if(u.cmp(modN) >= 0, u.sub(modN), u);
+	}
+	def toMont(a: BigUint) -> BigUint {
+		var a0 = if(a.cmp(modN) >= 0, a.rem(modN), a);
+		return redc(a0.mul(r2));
+	}
+	def fromMont(aBar: BigUint) -> BigUint { return redc(aBar); }
+	def mulMont(aBar: BigUint, bBar: BigUint) -> BigUint { return redc(aBar.mul(bBar)); }
+	def sqMont(aBar: BigUint) -> BigUint { return redc(aBar.sq()); }
+	def mulMod(a: BigUint, b: BigUint) -> BigUint { return fromMont(mulMont(toMont(a), toMont(b))); }
+	def powMod(base: BigUint, exp: BigUint) -> BigUint {
+		if (modN.isOne()) return BigUints.ZERO;
+		var eb = exp.bitLen();
+		if (eb == 0) return BigUints.ONE;
+		var bBar = toMont(base), acc = bBar;
+		for (i = eb - 2; i >= 0; i--) {
+			acc = sqMont(acc);
+			if (exp.bit(i) == 1) acc = mulMont(acc, bBar);
+		}
+		return fromMont(acc);
+	}
+}

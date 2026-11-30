@@ -1,0 +1,150 @@
+// Copyright 2026 Virgil authors. All rights reserved.
+// See LICENSE for details of Apache 2.0 license.
+
+def TT = LibTests.register("BigTheory", _, _);
+def TX = [
+	TT("jacobi_and_kronecker", test_jacobi),
+	TT("rat_recon_and_cornacchia", test_recon_cornacchia),
+	TT("iroot_perfect_power_comb", test_roots_comb),
+	TT("bpsw_cipolla_shamir", test_primes_cipolla),
+	()
+];
+
+def extRand(words: int, seed: u32) -> BigUint {
+	var a = Array<u32>.new(words), x = seed;
+	for (i < words) { x ^= x << 13; x ^= x >> 17; x ^= x << 5; a[i] = x; }
+	if (words > 0 && a[words - 1] == 0) a[words - 1] = 0x80000001u;
+	return BigUints.canon(a);
+}
+
+// Reference O(L^2) Kronecker evaluator used solely to cross-check sub-quadratic BigJacobi.
+def slowKronecker(aIn: BigInt, nIn: BigInt) -> int {
+	if (nIn.isZero()) return if(aIn.mag.isOne(), 1, 0);
+	var t = if(nIn.isNeg && aIn.isNeg, -1, 1);
+	var tzN = nIn.mag.ctz(), n = nIn.mag.shr(tzN);
+	if (tzN > 0) {
+		if (!aIn.isOdd()) return 0;
+		var a8 = aIn.mag.toU32() & 7u;
+		if ((tzN & 1) != 0 && (a8 == 3u || a8 == 5u)) t = 0 - t;
+	}
+	if (n.isOne()) return t;
+	var a = aIn.modEuclid(n);
+	while (!a.isZero()) {
+		var tz = a.ctz();
+		if (tz > 0) {
+			a = a.shr(tz);
+			var n8 = n.toU32() & 7u;
+			if ((tz & 1) != 0 && (n8 == 3u || n8 == 5u)) t = 0 - t;
+		}
+		if ((a.toU32() & 3u) == 3u && (n.toU32() & 3u) == 3u) t = 0 - t;
+		var tmp = a; a = n.rem(tmp); n = tmp;
+	}
+	return if(n.isOne(), t, 0);
+}
+
+def test_jacobi(t: LibTest) {
+	for (a = -20; a <= 20; a++) {
+		for (n = -20; n <= 20; n++) {
+			var ba = BigInts.fromInt(a), bn = BigInts.fromInt(n);
+			t.asserteq(slowKronecker(ba, bn), BigJacobi.kronecker(ba, bn));
+		}
+	}
+	for (i < 25) {
+		var a = BigInts.of((i & 1) != 0, extRand(10 + (i % 7), 0x13572468u + u32.!(i * 97)));
+		var n = BigInts.of((i & 2) != 0, extRand(11 + (i % 5), 0x97531864u + u32.!(i * 53)));
+		t.asserteq(slowKronecker(a, n), BigJacobi.kronecker(a, n));
+	}
+	// Stress sub-quadratic HGCD Jacobi on consecutive Fibonacci pair (F_1001, F_1000).
+	var f1001 = BigRootComb.fib(1001u), f1000 = BigRootComb.fib(1000u);
+	t.asserteq(
+		slowKronecker(BigInts.fromUint(f1000), BigInts.fromUint(f1001)),
+		BigJacobi.kronecker(BigInts.fromUint(f1000), BigInts.fromUint(f1001))
+	);
+}
+
+def test_recon_cornacchia(t: LibTest) {
+	var m521 = BigUints.ONE.shl(521).sub(BigUints.ONE);
+	var pTrue = BigInts.fromInt(3).pow(113u).sub(BigInts.fromInt(16)).neg();
+	var qTrue = BigUints.fromU32(5u).pow(83u).addU32(28u);
+	var qInv = BigInts.fromUint(qTrue).modInv(m521).1;
+	var rMod = pTrue.modEuclid(m521).mul(qInv).rem(m521);
+	var bnd = BigUints.ONE.shl(240);
+	var rec = BigGcd.reconstructRat(rMod, m521, bnd, bnd);
+	t.assert(rec.0 && rec.1.eq(pTrue) && rec.2.eq(qTrue));
+
+	// Prime Cornacchia x^2 + d * y^2 == p on p = 65537 (d = 1), p = 29 (d = 7), and a 200-bit prime p == 1 (mod 4).
+	var c1 = BigPrime.cornacchiaPrime(BigUints.ONE, BigUints.fromU32(65537u));
+	t.assert(c1.0 && c1.1.sq().add(c1.2.sq()).eq(BigUints.fromU32(65537u)));
+	var c7 = BigPrime.cornacchiaPrime(BigUints.fromU32(7u), BigUints.fromU32(29u));
+	t.assert(c7.0 && c7.1.sq().add(c7.2.sq().mulU32(7u)).eq(BigUints.fromU32(29u)));
+
+	var p130 = BigPrime.nextPrime(BigUints.ONE.shl(130));
+	while ((p130.toU32() & 3u) != 1u) p130 = BigPrime.nextPrime(p130.addU32(2u));
+	var cBig = BigPrime.cornacchiaPrime(BigUints.ONE, p130);
+	t.assert(cBig.0 && cBig.1.sq().add(cBig.2.sq()).eq(p130));
+}
+
+def test_roots_comb(t: LibTest) {
+	for (r in [2u, 3u, 5u, 7u, 13u, 31u]) {
+		var base = extRand(4, 0x314159u + r).addU32(2u), exactP = base.pow(r);
+		var ir0 = BigRootComb.iroot(exactP, r);
+		t.assert(ir0.1 && ir0.0.eq(base));
+		var ir1 = BigRootComb.iroot(exactP.sub(BigUints.ONE), r);
+		t.assert(!ir1.1 && ir1.0.eq(base.sub(BigUints.ONE)));
+		var ir2 = BigRootComb.iroot(exactP.addU32(1u), r);
+		t.assert(!ir2.1 && ir2.0.eq(base));
+	}
+	var pp1 = BigRootComb.perfectPower(BigUints.ONE.shl(90));
+	t.assert(pp1.0 && pp1.1.eq(BigUints.TWO) && pp1.2 == 90u);
+	var m127 = BigUints.ONE.shl(127).sub(BigUints.ONE);
+	var pp2 = BigRootComb.perfectPower(m127.pow(5u));
+	t.assert(pp2.0 && pp2.1.eq(m127) && pp2.2 == 5u);
+	t.assert(!BigRootComb.perfectPower(m127.pow(5u).addU32(1u)).0);
+	t.assert(!BigRootComb.perfectPower(BigUints.fromU32(3u).pow(60u).add(BigUints.ONE.shl(64))).0);
+
+	t.assert(BigRootComb.factorial(20u).eq(BigUints.fromU64(2432902008176640000uL)));
+	t.assert(Big2Adic.divExact(BigRootComb.factorial(120u), BigRootComb.factorial(119u)).eq(BigUints.fromU32(120u)));
+
+	// Vandermonde's convolution identity: sum_{j=0}^{15} C(25, j) * C(20, 15 - j) == C(45, 15).
+	var sumV = BigUints.ZERO;
+	for (j = 0u; j <= 15u; j++) sumV = sumV.add(BigRootComb.binomial(25u, j).mul(BigRootComb.binomial(20u, 15u - j)));
+	t.assert(sumV.eq(BigRootComb.binomial(45u, 15u)));
+
+	// Lucas-Fibonacci identity: L_n^2 - 5 * F_n^2 == 4 * (-1)^n for n = 500, 501.
+	var f500 = BigRootComb.fib(500u), l500 = BigRootComb.lucas(500u);
+	t.assert(l500.sq().sub(f500.sq().mulU32(5u)).eq(BigUints.fromU32(4u)));
+	var f501 = BigRootComb.fib(501u), l501 = BigRootComb.lucas(501u);
+	t.assert(f501.sq().mulU32(5u).sub(l501.sq()).eq(BigUints.fromU32(4u)));
+}
+
+def test_primes_cipolla(t: LibTest) {
+	var m127 = BigUints.ONE.shl(127).sub(BigUints.ONE), ctx = BigMod.new(m127);
+	var a = extRand(4, 0x22446688u), b = extRand(4, 0x11335577u);
+	var e1 = extRand(4, 0x99AACCE0u), e2 = extRand(4, 0x77553311u);
+	t.assert(BigPrime.powModWin(ctx, a, e1).eq(ctx.powMod(a, e1)));
+	t.assert(BigPrime.multiPowMod(ctx, [a, b], [e1, e2]).eq(ctx.mulMod(ctx.powMod(a, e1), ctx.powMod(b, e2))));
+
+	// Reject Carmichael numbers, base-2 strong pseudoprimes, Wieferich squares, and Lucas pseudoprimes.
+	var comps: Array<u32> = [0u, 1u, 4u, 323u, 377u, 561u, 1105u, 1729u, 1891u, 2047u, 2465u, 2821u, 3277u, 4033u, 5777u, 6601u, 8911u, 41041u, 1194649u, 12327121u];
+	for (c in comps) t.assert(!BigPrime.isPrime(BigUints.fromU32(c)));
+	t.assert(!BigPrime.isPrime(BigUints.fromU32(321197185u)));
+
+	// Certify known primes (including Mersenne M_61, M_89, M_107, M_127 and NTT Proth prime 998244353).
+	t.assert(BigPrime.isPrime(BigUints.TWO));
+	t.assert(BigPrime.isPrime(BigUints.fromU32(65537u)));
+	t.assert(BigPrime.isPrime(BigUints.fromU32(998244353u)));
+	for (mp in [61, 89, 107, 127]) t.assert(BigPrime.isPrime(BigUints.ONE.shl(mp).sub(BigUints.ONE)));
+
+	// Cipolla sqrtModPrime on Proth prime P0 = 119 * 2^23 + 1 (high 2-icity!) and M_127 (p == 3 mod 4).
+	var pProth = BigUints.fromU32(998244353u);
+	var rtProth = BigPrime.sqrtModPrime(BigUints.fromU32(2u), pProth); // 2 is QR mod 998244353 (p == 1 mod 8)
+	t.assert(rtProth.0 && BigMod.new(pProth).sqMod(rtProth.1).eq(BigUints.TWO));
+	t.assert(!BigPrime.sqrtModPrime(BigUints.fromU32(3u), pProth).0); // 3 is primitive root => non-QR!
+
+	// High 2-icity large Proth prime k * 2^80 + 1:
+	var pHigh2 = BigUints.ONE.shl(80).mulU32(13u).addU32(1u);
+	while (!BigPrime.isPrime(pHigh2)) pHigh2 = pHigh2.add(BigUints.ONE.shl(81));
+	var cHigh = BigMod.new(pHigh2), sqTarget = cHigh.sqMod(extRand(3, 0xABCDEF12u));
+	var rtHigh = BigPrime.sqrtModPrime(sqTarget, pHigh2);
+	t.assert(rtHigh.0 && cHigh.sqMod(rtHigh.1).eq(sqTarget));
+}

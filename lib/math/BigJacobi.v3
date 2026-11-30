@@ -1,0 +1,173 @@
+// Copyright 2026 Virgil authors. All rights reserved.
+// See LICENSE for details of Apache 2.0 license.
+
+// Sub-quadratic O(M(L)) Jacobi and Kronecker symbols via Möller (2008, §6) odd-denominator Half-GCD + mod-8 automaton.
+private type JMat(m00: BigUint, m01: BigUint, m10: BigUint, m11: BigUint, detNeg: bool) #unboxed {
+	def isId() -> bool { return !detNeg && m01.isZero() && m10.isZero(); }
+	def apply(a: BigUint, b: BigUint) -> (BigUint, BigUint) {
+		if (isId()) return (a, b);
+		var p0 = m11.mul(a), n0 = m01.mul(b), p1 = m00.mul(b), n1 = m10.mul(a);
+		return if(detNeg, (n0.sub(p0), n1.sub(p1)), (p0.sub(n0), p1.sub(n1)));
+	}
+	def swapCols() -> JMat { return JMat(m01, m00, m11, m10, !detNeg); }
+	def reduceU(q: BigUint) -> JMat { return JMat(m00, m00.mul(q).add(m01), m10, m10.mul(q).add(m11), detNeg); }
+	def reduceV(q: BigUint) -> JMat { return JMat(m00.add(m01.mul(q)), m01, m10.add(m11.mul(q)), m11, detNeg); }
+	def mul(r: JMat) -> JMat {
+		if (r.isId()) return this;
+		if (isId()) return r;
+		return JMat(
+			m00.mul(r.m00).add(m01.mul(r.m10)), m00.mul(r.m01).add(m01.mul(r.m11)),
+			m10.mul(r.m00).add(m11.mul(r.m10)), m10.mul(r.m01).add(m11.mul(r.m11)),
+			detNeg != r.detNeg
+		);
+	}
+}
+
+component BigJacobi {
+	private def ID = JMat(BigUints.ONE, BigUints.ZERO, BigUints.ZERO, BigUints.ONE, false);
+
+	// Returns 1 iff (2 / x) == -1 for odd x mod 8 (i.e. x in {3, 5}).
+	private def chi2Flip(x8: int) -> int { return ((x8 ^ (x8 >> 1)) >> 1) & 1; }
+
+	// Evaluates Jacobi flip when u is even, v and v' = v - q*u are odd: flips iff u == 2,6 (mod 8) and Kronecker changes.
+	private def evenVFlip(u8: int, v8: int, v8New: int) -> int {
+		if ((u8 & 3) != 2) return 0;
+		var twoFlip = chi2Flip(v8) ^ chi2Flip(v8New);
+		var recFlip = ((u8 >> 2) & ((v8 + 8 - v8New) >> 1)) & 1;
+		return twoFlip ^ recFlip;
+	}
+	private def hgcd64J(av: u64, bv: u64, s: int, u8In: int, v8In: int) -> (JMat, int, int, int) {
+		var th = 1uL << u6.view(s);
+		if (av < th || bv < th) return (ID, u8In, v8In, 0);
+		var m00 = 1uL, m01 = 0uL, m10 = 0uL, m11 = 1uL, detNeg = false;
+		var u = av, v = bv, u8 = u8In, v8 = v8In, flip = 0;
+		while ((if(u >= v, u - v, v - u)) >= th) {
+			if (u < v && (u8 & 1) != 0) {
+				flip ^= ((u8 >> 1) & (v8 >> 1)) & 1;
+				var tu = u; u = v; v = tu;
+				var t8 = u8; u8 = v8; v8 = t8;
+				var t0 = m00; m00 = m01; m01 = t0;
+				var t1 = m10; m10 = m11; m11 = t1;
+				detNeg = !detNeg;
+			}
+			if (u > v) {
+				var q = (u - th) / v; u -= q * v;
+				m01 += m00 * q; m11 += m10 * q;
+				u8 = (u8 - int.!(q & 7uL) * v8) & 7;
+			} else {
+				var q = (v - th) / u; v -= q * u;
+				m00 += m01 * q; m10 += m11 * q;
+				var v8New = (v8 - int.!(q & 7uL) * u8) & 7;
+				flip ^= evenVFlip(u8, v8, v8New);
+				v8 = v8New;
+			}
+		}
+		return (JMat(BigUints.fromU64(m00), BigUints.fromU64(m01), BigUints.fromU64(m10), BigUints.fromU64(m11), detNeg), u8, v8, flip);
+	}
+	private def guardStepJ(m: JMat, u: BigUint, v: BigUint, twoS: BigUint, u8: int, v8: int) -> (JMat, BigUint, BigUint, int, int, int) {
+		var curM = m, cu = u, cv = v, cu8 = u8, cv8 = v8, flip = 0;
+		if (cu.cmp(cv) < 0 && (cu8 & 1) != 0) {
+			flip ^= ((cu8 >> 1) & (cv8 >> 1)) & 1;
+			var t = cu; cu = cv; cv = t;
+			var t8 = cu8; cu8 = cv8; cv8 = t8;
+			curM = curM.swapCols();
+		}
+		if (cu.cmp(cv) > 0) {
+			var q = cu.sub(twoS).div(cv), q8 = int.!(q.toU32() & 7u);
+			return (curM.reduceU(q), cu.sub(q.mul(cv)), cv, (cu8 - q8 * cv8) & 7, cv8, flip);
+		}
+		var q = cv.sub(twoS).div(cu), q8 = int.!(q.toU32() & 7u), v8New = (cv8 - q8 * cu8) & 7;
+		return (curM.reduceV(q), cu, cv.sub(q.mul(cu)), cu8, v8New, flip ^ evenVFlip(cu8, cv8, v8New));
+	}
+	private def hgcdJ(a: BigUint, b: BigUint, u8In: int, v8In: int) -> (JMat, int, int, int) {
+		var ba = a.bitLen(), bb = b.bitLen(), n = if(ba > bb, ba, bb);
+		if (n <= 64) return hgcd64J(a.toU64(), b.toU64(), (n >> 1) + 1, u8In, v8In);
+		var s = (n >> 1) + 1;
+		if (ba <= s || bb <= s) return (ID, u8In, v8In, 0);
+		var p1 = n >> 1, r1 = hgcdJ(a.shr(p1), b.shr(p1), u8In, v8In);
+		var m = r1.0, u8 = r1.1, v8 = r1.2, flip = r1.3;
+		var uv = m.apply(a, b), u = uv.0, v = uv.1, twoS = BigUints.ONE.shl(s);
+		for (i < 2) {
+			if (u.subAbs(v).1.bitLen() <= s) return (m, u8, v8, flip);
+			var st = guardStepJ(m, u, v, twoS, u8, v8);
+			m = st.0; u = st.1; v = st.2; u8 = st.3; v8 = st.4; flip ^= st.5;
+		}
+		var ku = u.bitLen(), kv = v.bitLen(), k2 = if(ku > kv, ku, kv), p2 = 2 * s - k2 + 1;
+		if (p2 > 0) {
+			var r2 = hgcdJ(u.shr(p2), v.shr(p2), u8, v8), uv2 = r2.0.apply(u, v);
+			u = uv2.0; v = uv2.1; m = m.mul(r2.0); u8 = r2.1; v8 = r2.2; flip ^= r2.3;
+		}
+		while (u.subAbs(v).1.bitLen() > s) {
+			var st = guardStepJ(m, u, v, twoS, u8, v8);
+			m = st.0; u = st.1; v = st.2; u8 = st.3; v8 = st.4; flip ^= st.5;
+		}
+		return (m, u8, v8, flip);
+	}
+	private def jacobi64(aIn: u64, nIn: u64) -> int {
+		var a = aIn % nIn, n = nIn, flip = 0;
+		while (a != 0) {
+			while ((a & 1uL) == 0) { a >>= 1; flip ^= chi2Flip(int.!(n & 7uL)); }
+			flip ^= int.!(((a >> 1) & (n >> 1)) & 1uL);
+			var t = a; a = n % t; n = t;
+		}
+		return if(n == 1uL, if(flip == 0, 1, -1), 0);
+	}
+
+	// Computes Jacobi symbol (a / n) in {-1, 0, +1} for odd n >= 1 (returns 0 if n is even or 0).
+	def jacobi(a: BigInt, n: BigUint) -> int {
+		if (!n.isOdd()) return 0;
+		if (n.isOne()) return 1;
+		var u = a.modEuclid(n), v = n;
+		if (u.isZero()) return 0;
+		if (!BigGcd.gcd(u, v).isOne()) return 0;
+		var flip = 0;
+		while (!u.isZero()) {
+			var tz = u.ctz();
+			if (tz > 0) {
+				u = u.shr(tz);
+				if ((tz & 1) != 0) flip ^= chi2Flip(int.!(v.toU32() & 7u));
+			}
+			if (u.isOne()) return if(flip == 0, 1, -1);
+			var bu = u.bitLen(), bv = v.bitLen();
+			if (bu <= 64 && bv <= 64) {
+				var j = jacobi64(u.toU64(), v.toU64());
+				return if(flip == 0, j, 0 - j);
+			}
+			if (bu > bv + 32) { u = u.rem(v); continue; }
+			if (bv > bu + 32) {
+				flip ^= int.!(((u.toU32() >> 1) & (v.toU32() >> 1)) & 1u);
+				var t = u; u = v.rem(t); v = t;
+				continue;
+			}
+			var nMax = if(bu > bv, bu, bv), s = (nMax >> 1) + 1;
+			if (u.subAbs(v).1.bitLen() > s) {
+				var r = hgcdJ(u, v, int.!(u.toU32() & 7u), int.!(v.toU32() & 7u));
+				var uv = r.0.apply(u, v); u = uv.0; v = uv.1; flip ^= r.3;
+			}
+			if (u.cmp(v) >= 0) {
+				u = u.rem(v);
+			} else if (u.isOdd()) {
+				flip ^= int.!(((u.toU32() >> 1) & (v.toU32() >> 1)) & 1u);
+				var t = u; u = v.rem(t); v = t;
+			} else {
+				var v8 = int.!(v.toU32() & 7u), vNew = v.rem(u), v8New = int.!(vNew.toU32() & 7u);
+				flip ^= evenVFlip(int.!(u.toU32() & 7u), v8, v8New);
+				v = vNew;
+			}
+		}
+		return if(v.isOne(), if(flip == 0, 1, -1), 0);
+	}
+
+	// Generalized Kronecker symbol (a / n) in {-1, 0, +1} for all signed a, n in Z.
+	def kronecker(a: BigInt, n: BigInt) -> int {
+		if (n.isZero()) return if(a.mag.isOne(), 1, 0);
+		var flip = if(n.isNeg && a.isNeg, 1, 0);
+		var tz = n.mag.ctz();
+		if (tz > 0) {
+			if (!a.isOdd()) return 0;
+			if ((tz & 1) != 0) flip ^= chi2Flip(int.!(a.mag.toU32() & 7u));
+		}
+		var j = jacobi(a, n.mag.shr(tz));
+		return if(flip == 0, j, 0 - j);
+	}
+}

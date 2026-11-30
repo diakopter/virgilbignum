@@ -1,0 +1,177 @@
+// Copyright 2026 Virgil authors. All rights reserved.
+// See LICENSE for details of Apache 2.0 license.
+
+// Möller (2008) symmetric det=+1 Half-GCD: sub-quadratic O(M(L)) gcd, egcd, modInv, rational reconstruction, and Cornacchia.
+private type HMat(m00: BigUint, m01: BigUint, m10: BigUint, m11: BigUint) #unboxed {
+	def isId() -> bool { return m01.isZero() && m10.isZero(); }
+	def apply(a: BigUint, b: BigUint) -> (BigUint, BigUint) {
+		if (isId()) return (a, b);
+		return (m11.mul(a).sub(m01.mul(b)), m00.mul(b).sub(m10.mul(a)));
+	}
+	def reduceU(q: BigUint) -> HMat { return HMat(m00, m00.mul(q).add(m01), m10, m10.mul(q).add(m11)); }
+	def reduceV(q: BigUint) -> HMat { return HMat(m00.add(m01.mul(q)), m01, m10.add(m11.mul(q)), m11); }
+	def mul(r: HMat) -> HMat {
+		if (r.isId()) return this;
+		if (isId()) return r;
+		return HMat(
+			m00.mul(r.m00).add(m01.mul(r.m10)), m00.mul(r.m01).add(m01.mul(r.m11)),
+			m10.mul(r.m00).add(m11.mul(r.m10)), m10.mul(r.m01).add(m11.mul(r.m11))
+		);
+	}
+}
+
+component BigGcd {
+	private def ID = HMat(BigUints.ONE, BigUints.ZERO, BigUints.ZERO, BigUints.ONE);
+
+	private def absDiff(a: BigUint, b: BigUint) -> BigUint { return a.subAbs(b).1; }
+	private def gcd64(a: u64, b: u64) -> u64 {
+		var x = a, y = b;
+		while (y != 0) { var r = x % y; x = y; y = r; }
+		return x;
+	}
+	private def hgcd64(av: u64, bv: u64, s: int) -> HMat {
+		var th = 1uL << u6.view(s);
+		if (av < th || bv < th) return ID;
+		var m00 = 1uL, m01 = 0uL, m10 = 0uL, m11 = 1uL, u = av, v = bv;
+		while ((if(u >= v, u - v, v - u)) >= th) {
+			if (u > v) { var q = (u - th) / v; u -= q * v; m01 += m00 * q; m11 += m10 * q; }
+			else { var q = (v - th) / u; v -= q * u; m00 += m01 * q; m10 += m11 * q; }
+		}
+		return HMat(BigUints.fromU64(m00), BigUints.fromU64(m01), BigUints.fromU64(m10), BigUints.fromU64(m11));
+	}
+	private def guardStep(m: HMat, u: BigUint, v: BigUint, twoS: BigUint) -> (HMat, BigUint, BigUint) {
+		if (u.cmp(v) > 0) {
+			var q = u.sub(twoS).div(v);
+			return (m.reduceU(q), u.sub(q.mul(v)), v);
+		}
+		var q = v.sub(twoS).div(u);
+		return (m.reduceV(q), u, v.sub(q.mul(u)));
+	}
+	private def hgcd(a: BigUint, b: BigUint) -> HMat {
+		var ba = a.bitLen(), bb = b.bitLen(), n = if(ba > bb, ba, bb);
+		if (n <= 64) return hgcd64(a.toU64(), b.toU64(), (n >> 1) + 1);
+		var s = (n >> 1) + 1;
+		if (ba <= s || bb <= s) return ID;
+		var p1 = n >> 1, m = hgcd(a.shr(p1), b.shr(p1));
+		var uv = m.apply(a, b), u = uv.0, v = uv.1, twoS = BigUints.ONE.shl(s);
+		for (i < 2) {
+			if (absDiff(u, v).bitLen() <= s) return m;
+			var st = guardStep(m, u, v, twoS); m = st.0; u = st.1; v = st.2;
+		}
+		var ku = u.bitLen(), kv = v.bitLen(), k2 = if(ku > kv, ku, kv), p2 = 2 * s - k2 + 1;
+		if (p2 > 0) {
+			var m2 = hgcd(u.shr(p2), v.shr(p2)), uv2 = m2.apply(u, v);
+			u = uv2.0; v = uv2.1; m = m.mul(m2);
+		}
+		while (absDiff(u, v).bitLen() > s) {
+			var st = guardStep(m, u, v, twoS); m = st.0; u = st.1; v = st.2;
+		}
+		return m;
+	}
+
+	def gcd(a: BigUint, b: BigUint) -> BigUint {
+		var u = a, v = b;
+		while (true) {
+			if (u.isZero()) return v;
+			if (v.isZero()) return u;
+			var bu = u.bitLen(), bv = v.bitLen();
+			if (bu <= 64 && bv <= 64) return BigUints.fromU64(gcd64(u.toU64(), v.toU64()));
+			if (bu > bv + 32) { u = u.rem(v); continue; }
+			if (bv > bu + 32) { v = v.rem(u); continue; }
+			var n = if(bu > bv, bu, bv), s = (n >> 1) + 1;
+			if (absDiff(u, v).bitLen() > s) { var uv = hgcd(u, v).apply(u, v); u = uv.0; v = uv.1; }
+			if (u.cmp(v) >= 0) u = u.rem(v); else v = v.rem(u);
+		}
+		return BigUints.ZERO;
+	}
+	def lcm(a: BigUint, b: BigUint) -> BigUint {
+		if (a.isZero() || b.isZero()) return BigUints.ZERO;
+		return Big2Adic.divExact(a, gcd(a, b)).mul(b);
+	}
+	def egcdUint(a0: BigUint, b0: BigUint) -> (BigUint, BigInt, BigInt) {
+		if (a0.isZero() && b0.isZero()) return (BigUints.ZERO, BigInts.ZERO, BigInts.ZERO);
+		if (b0.isZero()) return (a0, BigInts.ONE, BigInts.ZERO);
+		if (a0.isZero()) return (b0, BigInts.ZERO, BigInts.ONE);
+		var u = a0, v = b0, m = ID;
+		while (!u.isZero() && !v.isZero()) {
+			var bu = u.bitLen(), bv = v.bitLen();
+			if (bu <= 64 && bv <= 64) {
+				var b00 = 1uL, b01 = 0uL, b10 = 0uL, b11 = 1uL, au = u.toU64(), av = v.toU64();
+				while (au != 0 && av != 0) {
+					if (au >= av) { var q = au / av; au -= q * av; b01 += b00 * q; b11 += b10 * q; }
+					else { var q = av / au; av -= q * au; b00 += b01 * q; b10 += b11 * q; }
+				}
+				m = m.mul(HMat(BigUints.fromU64(b00), BigUints.fromU64(b01), BigUints.fromU64(b10), BigUints.fromU64(b11)));
+				u = BigUints.fromU64(au); v = BigUints.fromU64(av);
+				break;
+			}
+			if (bu > bv + 32) { var qr = u.divRem(v); m = m.reduceU(qr.0); u = qr.1; continue; }
+			if (bv > bu + 32) { var qr = v.divRem(u); m = m.reduceV(qr.0); v = qr.1; continue; }
+			var n = if(bu > bv, bu, bv), s = (n >> 1) + 1;
+			if (absDiff(u, v).bitLen() > s) { var hm = hgcd(u, v), uv = hm.apply(u, v); u = uv.0; v = uv.1; m = m.mul(hm); }
+			if (u.cmp(v) >= 0) { var qr = u.divRem(v); m = m.reduceU(qr.0); u = qr.1; }
+			else { var qr = v.divRem(u); m = m.reduceV(qr.0); v = qr.1; }
+		}
+		if (v.isZero()) return (u, BigInts.fromUint(m.m11), BigInts.of(true, m.m01));
+		return (v, BigInts.of(true, m.m10), BigInts.fromUint(m.m00));
+	}
+	def egcd(a: BigInt, b: BigInt) -> (BigUint, BigInt, BigInt) {
+		var r = egcdUint(a.mag, b.mag);
+		return (r.0, if(a.isNeg, r.1.neg(), r.1), if(b.isNeg, r.2.neg(), r.2));
+	}
+	def modInv(a: BigInt, m: BigUint) -> (bool, BigUint) {
+		if (m.isZero()) return (false, BigUints.ZERO);
+		if (m.isOne()) return (true, BigUints.ZERO);
+		var a0 = a.modEuclid(m), r = egcdUint(a0, m);
+		return if(!r.0.isOne(), (false, BigUints.ZERO), (true, r.1.modEuclid(m)));
+	}
+
+	// Sub-quadratic partial Euclidean reduction on (modM, r0): returns first remainder <= bound and its r0-cofactor.
+	def partialEgcd(modM: BigUint, r0: BigUint, bound: BigUint) -> (BigUint, BigInt) {
+		if (r0.cmp(bound) <= 0) return (r0, BigInts.ONE);
+		var u = modM, v = r0, m = ID, kb = bound.bitLen();
+		while (u.cmp(bound) > 0 && v.cmp(bound) > 0) {
+			var bu = u.bitLen(), bv = v.bitLen(), k = if(bu > bv, bu, bv);
+			if (k >= 2 * kb + 2 && k > 64) {
+				if (bu > bv + 32) {
+					var q = u.sub(bound).div(v);
+					if (!q.isZero()) { m = m.reduceU(q); u = u.sub(q.mul(v)); continue; }
+				} else if (bv > bu + 32) {
+					var q = v.sub(bound).div(u);
+					if (!q.isZero()) { m = m.reduceV(q); v = v.sub(q.mul(u)); continue; }
+				}
+				var hm = hgcd(u, v);
+				if (!hm.isId()) { var uv = hm.apply(u, v); u = uv.0; v = uv.1; m = m.mul(hm); continue; }
+			} else if (k >= kb + 6 && k > 64) {
+				var p = 2 * kb - k;
+				if (p > 0) {
+					var hm = hgcd(u.shr(p), v.shr(p));
+					if (!hm.isId()) { var uv = hm.apply(u, v); u = uv.0; v = uv.1; m = m.mul(hm); continue; }
+				}
+			}
+			if (u.cmp(v) >= 0) { var qr = u.divRem(v); m = m.reduceU(qr.0); u = qr.1; }
+			else { var qr = v.divRem(u); m = m.reduceV(qr.0); v = qr.1; }
+		}
+		if (u.cmp(bound) <= 0) return (u, BigInts.of(true, m.m01));
+		return (v, BigInts.fromUint(m.m00));
+	}
+	// Wang-Guy-Davenport (1982) rational reconstruction: p / q == r (mod m) with |p| <= boundN, 0 < q <= boundD.
+	def reconstructRat(r: BigUint, modM: BigUint, boundN: BigUint, boundD: BigUint) -> (bool, BigInt, BigUint) {
+		if (modM.isZero() || boundD.isZero()) return (false, BigInts.ZERO, BigUints.ONE);
+		var r0 = r.rem(modM), wt = partialEgcd(modM, r0, boundN);
+		var q = wt.1.mag;
+		if (q.isZero() || q.cmp(boundD) > 0 || !gcd(wt.0, q).isOne()) return (false, BigInts.ZERO, BigUints.ONE);
+		return (true, BigInts.of(wt.1.isNeg, wt.0), q);
+	}
+	// Cornacchia (1908): solves x^2 + d * y^2 == m given r0^2 == -d (mod m), d >= 1, m >= 2.
+	def cornacchia(d: BigUint, m: BigUint, r0In: BigUint) -> (bool, BigUint, BigUint) {
+		if (d.isZero() || m.cmp(BigUints.TWO) < 0) return (false, BigUints.ZERO, BigUints.ZERO);
+		var r0 = r0In.rem(m);
+		if (r0.shl(1).cmp(m) > 0) r0 = m.sub(r0);
+		var rtM = m.isqrt(), x = partialEgcd(m, r0, rtM).0;
+		var rem = m.sub(x.sq()), qr = rem.divRem(d);
+		if (!qr.1.isZero()) return (false, BigUints.ZERO, BigUints.ZERO);
+		var y = qr.0.isqrt();
+		return if(y.sq().eq(qr.0), (true, x, y), (false, BigUints.ZERO, BigUints.ZERO));
+	}
+}

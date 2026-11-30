@@ -1,0 +1,14 @@
+// Copyright 2026 Virgil authors. All rights reserved.
+// See LICENSE for details of Apache 2.0 license.
+
+def main(args: Array<string>) -> int {
+	var m = if(args.length > 0 && args[0].length > 0, args[0][0] - '0', 0);
+	if (m == 0) return int.!(BigUints.ZERO.divRemU32(0u).1);
+	if (m == 1) return BigUints.fromU32(7u).div(BigUints.ZERO).wordLen();
+	if (m == 2) return BigInts.fromInt(-7).div(BigInts.ZERO).signum();
+	if (m == 3) return BigMod.new(BigUints.ZERO).k;
+	if (m == 4) return Big2Adic.divExact(BigUints.ONE, BigUints.ZERO).wordLen();
+	if (m == 5) return BigMont.new(BigUints.TWO).wd;
+	if (m == 6) return BigRats.ZERO.inv().signum();
+	return BigRootComb.iroot(BigUints.TWO, 0u).0.wordLen();
+}

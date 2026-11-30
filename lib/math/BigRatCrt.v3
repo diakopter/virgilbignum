@@ -1,0 +1,170 @@
+// Copyright 2026 Virgil authors. All rights reserved.
+// See LICENSE for details of Apache 2.0 license.
+
+// Henrici (1956) canonical O(M(L)) BigRat and Moenck-Borodin (1972) / Bernstein (2004) O(M(N) log k) CRT trees.
+type BigRat(num: BigInt, den: BigUint) #unboxed {
+	def d() -> BigUint { return if(den.isZero(), BigUints.ONE, den); }
+	def isZero() -> bool { return num.isZero(); }
+	def isInt() -> bool { return d().isOne(); }
+	def signum() -> int { return num.signum(); }
+	def neg() -> BigRat { return BigRat(num.neg(), d()); }
+	def abs() -> BigRat { return BigRat(num.abs(), d()); }
+	def inv() -> BigRat {
+		if (num.isZero()) return BigRat(BigInts.ZERO, BigUints.fromU32(1u / u32.!(num.signum())));
+		return BigRat(BigInts.of(num.isNeg, d()), num.mag);
+	}
+	def cmp(b: BigRat) -> int {
+		var sa = num.signum(), sb = b.num.signum();
+		if (sa != sb) return if(sa < sb, -1, 1);
+		return if(sa == 0, 0, num.mul(BigInts.fromUint(b.d())).cmp(b.num.mul(BigInts.fromUint(d()))));
+	}
+	def eq(b: BigRat) -> bool { return num.eq(b.num) && d().eq(b.d()); }
+	def add(b: BigRat) -> BigRat {
+		var da = d(), db = b.d();
+		if (num.isZero()) return BigRat(b.num, db);
+		if (b.num.isZero()) return BigRat(num, da);
+		var g = BigGcd.gcd(da, db), da1 = Big2Adic.divExact(da, g), db1 = Big2Adic.divExact(db, g);
+		var nSum = num.mul(BigInts.fromUint(db1)).add(b.num.mul(BigInts.fromUint(da1)));
+		if (nSum.isZero()) return BigRats.ZERO;
+		var g2 = BigGcd.gcd(nSum.mag, g);
+		return BigRat(BigInts.of(nSum.isNeg, Big2Adic.divExact(nSum.mag, g2)), da1.mul(Big2Adic.divExact(db, g2)));
+	}
+	def sub(b: BigRat) -> BigRat { return add(b.neg()); }
+	def mul(b: BigRat) -> BigRat {
+		var da = d(), db = b.d();
+		if (num.isZero() || b.num.isZero()) return BigRats.ZERO;
+		var g1 = BigGcd.gcd(num.mag, db), g2 = BigGcd.gcd(b.num.mag, da);
+		var nProd = Big2Adic.divExact(num.mag, g1).mul(Big2Adic.divExact(b.num.mag, g2));
+		var dProd = Big2Adic.divExact(da, g2).mul(Big2Adic.divExact(db, g1));
+		return BigRat(BigInts.of(num.isNeg != b.num.isNeg, nProd), dProd);
+	}
+	def div(b: BigRat) -> BigRat { return mul(b.inv()); }
+	def pow(exp: int) -> BigRat {
+		if (exp == 0) return BigRats.ONE;
+		if (exp < 0) { var r = inv(); return BigRat(r.num.pow(u32.view(0 - exp)), r.d().pow(u32.view(0 - exp))); }
+		return BigRat(num.pow(u32.view(exp)), d().pow(u32.view(exp)));
+	}
+	def floor() -> BigInt { return num.divMod(BigInts.fromUint(d())).0; }
+	def ceil() -> BigInt { return neg().floor().neg(); }
+	def toString() -> string {
+		var ns = num.toString(), da = d();
+		if (da.isOne()) return ns;
+		var ds = da.toString(), out = Array<byte>.new(ns.length + 1 + ds.length);
+		for (i < ns.length) out[i] = ns[i];
+		out[ns.length] = '/';
+		for (i < ds.length) out[ns.length + 1 + i] = ds[i];
+		return out;
+	}
+}
+
+component BigRats {
+	def ZERO = BigRat(BigInts.ZERO, BigUints.ONE);
+	def ONE = BigRat(BigInts.ONE, BigUints.ONE);
+
+	def fromBigInt(n: BigInt) -> BigRat { return BigRat(n, BigUints.ONE); }
+	def fromInt(n: int) -> BigRat { return BigRat(BigInts.fromInt(n), BigUints.ONE); }
+	def make(n: BigInt, d: BigInt) -> BigRat {
+		if (d.isZero()) return BigRat(BigInts.ZERO, BigUints.fromU32(1u / u32.!(d.signum())));
+		if (n.isZero()) return ZERO;
+		var neg = n.isNeg != d.isNeg, g = BigGcd.gcd(n.mag, d.mag);
+		return BigRat(BigInts.of(neg, Big2Adic.divExact(n.mag, g)), Big2Adic.divExact(d.mag, g));
+	}
+	def parse(s: Range<byte>, pos: int) -> (int, BigRat) {
+		var rn = BigFmt.parseDecimal(s, pos);
+		if (rn.0 <= 0) return (rn.0, ZERO);
+		var p = pos + rn.0;
+		if (p >= s.length || s[p] != '/') return (rn.0, fromBigInt(rn.1));
+		var rd = BigFmt.parsePosDecimal(s, p + 1);
+		if (rd.0 <= 0 || rd.1.isZero()) return (-1 - (p - pos), ZERO);
+		return (rn.0 + 1 + rd.0, make(rn.1, BigInts.fromUint(rd.1)));
+	}
+}
+
+component BigCrt {
+	def buildProdTree(mods: Range<BigUint>) -> Array<Array<BigUint>> {
+		var k = mods.length;
+		if (k == 0) return [];
+		var lvls = Array<Array<BigUint>>.new(BigUints.bitLen32(u32.!(k)) + 2), n = 0;
+		var cur = Array<BigUint>.new(k);
+		for (i < k) cur[i] = mods[i];
+		lvls[n++] = cur;
+		while (cur.length > 1) {
+			var m = (cur.length + 1) >> 1, nxt = Array<BigUint>.new(m);
+			for (i < cur.length >> 1) nxt[i] = cur[2 * i].mul(cur[2 * i + 1]);
+			if ((cur.length & 1) != 0) nxt[m - 1] = cur[cur.length - 1];
+			cur = nxt; lvls[n++] = cur;
+		}
+		var out = Array<Array<BigUint>>.new(n);
+		for (i < n) out[i] = lvls[i];
+		return out;
+	}
+	// Simultaneous modular reduction (x mod m_0, ..., x mod m_{k-1}) in O(M(N) log k).
+	def multiMod(x: BigUint, mods: Range<BigUint>) -> Array<BigUint> {
+		if (mods.length == 0) return [];
+		var tree = buildProdTree(mods), top = tree.length - 1;
+		var cur: Array<BigUint> = [x.rem(tree[top][0])];
+		for (l = top - 1; l >= 0; l--) {
+			var lvl = tree[l], nxt = Array<BigUint>.new(lvl.length);
+			for (i < lvl.length) nxt[i] = cur[i >> 1].rem(lvl[i]);
+			cur = nxt;
+		}
+		return cur;
+	}
+	// Sub-quadratic pairwise-coprime CRT via top-down (M/m_i mod m_i) descent + bottom-up combination.
+	def crtCoprime(rems: Range<BigUint>, mods: Range<BigUint>) -> (bool, BigUint, BigUint) {
+		var k = mods.length;
+		if (k == 0 || rems.length != k) return (false, BigUints.ZERO, BigUints.ONE);
+		var tree = buildProdTree(mods), top = tree.length - 1, totalM = tree[top][0];
+		var co: Array<BigUint> = [BigUints.ONE.rem(totalM)];
+		for (l = top - 1; l >= 0; l--) {
+			var lvl = tree[l], nxt = Array<BigUint>.new(lvl.length);
+			for (i < lvl.length >> 1) {
+				var p = co[i], mL = lvl[2 * i], mR = lvl[2 * i + 1];
+				nxt[2 * i] = p.rem(mL).mul(mR.rem(mL)).rem(mL);
+				nxt[2 * i + 1] = p.rem(mR).mul(mL.rem(mR)).rem(mR);
+			}
+			if ((lvl.length & 1) != 0) nxt[lvl.length - 1] = co[lvl.length >> 1].rem(lvl[lvl.length - 1]);
+			co = nxt;
+		}
+		var vals = Array<BigUint>.new(k);
+		for (i < k) {
+			if (mods[i].isOne()) { vals[i] = BigUints.ZERO; continue; }
+			var inv = BigGcd.modInv(BigInts.fromUint(co[i]), mods[i]);
+			if (!inv.0) return (false, BigUints.ZERO, BigUints.ONE);
+			vals[i] = rems[i].rem(mods[i]).mul(inv.1).rem(mods[i]);
+		}
+		for (l = 0; l < top; l++) {
+			var lvl = tree[l], m = (lvl.length + 1) >> 1, nxt = Array<BigUint>.new(m);
+			for (i < lvl.length >> 1) nxt[i] = vals[2 * i].mul(lvl[2 * i + 1]).add(vals[2 * i + 1].mul(lvl[2 * i]));
+			if ((lvl.length & 1) != 0) nxt[m - 1] = vals[lvl.length - 1];
+			vals = nxt;
+		}
+		return (true, vals[0].rem(totalM), totalM);
+	}
+	private def mergePair(r1: BigUint, m1: BigUint, r2: BigUint, m2: BigUint) -> (bool, BigUint, BigUint) {
+		var eg = BigGcd.egcdUint(m1, m2), g = eg.0;
+		var diff = BigInts.fromUint(r2).sub(BigInts.fromUint(r1)), qr = diff.divMod(BigInts.fromUint(g));
+		if (!qr.1.isZero()) return (false, BigUints.ZERO, BigUints.ONE);
+		var m2g = Big2Adic.divExact(m2, g), lcmM = m1.mul(m2g);
+		var k = qr.0.mul(eg.1).modEuclid(m2g);
+		return (true, r1.add(m1.mul(k)).rem(lcmM), lcmM);
+	}
+	// Generalized CRT for arbitrary (possibly non-coprime) moduli via balanced merge tree.
+	def crtGeneral(rems: Range<BigInt>, mods: Range<BigUint>) -> (bool, BigUint, BigUint) {
+		var k = mods.length;
+		if (k == 0 || rems.length != k) return (false, BigUints.ZERO, BigUints.ONE);
+		var curR = Array<BigUint>.new(k), curM = Array<BigUint>.new(k);
+		for (i < k) { if (mods[i].isZero()) return (false, BigUints.ZERO, BigUints.ONE); curM[i] = mods[i]; curR[i] = rems[i].modEuclid(mods[i]); }
+		while (curM.length > 1) {
+			var m = (curM.length + 1) >> 1, nR = Array<BigUint>.new(m), nM = Array<BigUint>.new(m);
+			for (i < curM.length >> 1) {
+				var mg = mergePair(curR[2 * i], curM[2 * i], curR[2 * i + 1], curM[2 * i + 1]);
+				if (!mg.0) return (false, BigUints.ZERO, BigUints.ONE);
+				nR[i] = mg.1; nM[i] = mg.2;
+			}
+			if ((curM.length & 1) != 0) { nR[m - 1] = curR[curM.length - 1]; nM[m - 1] = curM[curM.length - 1]; }
+			curR = nR; curM = nM;
+		}
+		return (true, curR[0], curM[0]);
+	}
+}

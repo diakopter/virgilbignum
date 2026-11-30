@@ -1,0 +1,131 @@
+// Copyright 2026 Virgil authors. All rights reserved.
+// See LICENSE for details of Apache 2.0 license.
+
+// Sub-quadratic integer r-th roots, Bernstein (1998) perfect-power detection, binary-splitting factorials/binomials, and Lucas doubling.
+private type FpMant(mant: BigUint, exp2: int) #unboxed { }
+
+component BigRootComb {
+	private def fpNorm(x: BigUint, exp2: int, prec: int) -> FpMant {
+		var b = x.bitLen();
+		if (b <= prec) return FpMant(x, exp2);
+		var sh = b - prec;
+		return FpMant(x.shr(sh), exp2 + sh);
+	}
+	private def fpPow(base: BigUint, exp: u32, prec: int) -> FpMant {
+		if (exp == 0) return FpMant(BigUints.ONE, 0);
+		var eb = BigUints.bitLen32(exp), cur = fpNorm(base, 0, prec), acc = cur;
+		for (i = eb - 2; i >= 0; i--) {
+			acc = fpNorm(acc.mant.sq(), acc.exp2 * 2, prec);
+			if (((exp >> u5.view(i)) & 1u) != 0) acc = fpNorm(acc.mant.mul(cur.mant), acc.exp2 + cur.exp2, prec);
+		}
+		return acc;
+	}
+	// Truncated-mantissa floor(m / x^{r-1}) in O(log r * M(prec)) without forming B-bit powers.
+	private def approxDivPow(m: BigUint, x: BigUint, rMinus1: u32, prec: int) -> BigUint {
+		var d = fpPow(x, rMinus1, prec), db = d.mant.bitLen(), mb = m.bitLen();
+		var shiftM = if(mb > prec * 2, mb - prec * 2, 0);
+		var q = m.shr(shiftM).div(d.mant);
+		return q.shl(shiftM - d.exp2);
+	}
+	private def irootApprox(m: BigUint, r: u32) -> BigUint {
+		var mb = m.bitLen(), h = (mb - 1) / int.!(r) + 1, lr = BigUints.bitLen32(r);
+		if (h <= 2) {
+			for (c = 3u; c >= 2u; c--) if (BigUints.fromU32(c).pow(r).cmp(m) <= 0) return BigUints.fromU32(c);
+			return BigUints.ONE;
+		}
+		var prec = h + lr + 20;
+		if (h <= lr + 6) {
+			var x = BigUints.ONE.shl(h);
+			while (true) {
+				var q = approxDivPow(m, x, r - 1u, prec);
+				var nx = x.mulU32(r - 1u).add(q).divRemU32(r).0;
+				if (nx.cmp(x) >= 0) return x;
+				x = nx;
+			}
+		}
+		var k = (h - lr - 2) >> 1;
+		var s1 = irootApprox(m.shr(k * int.!(r)), r);
+		var x = s1.addU32(1u).shl(k);
+		var q = approxDivPow(m, x, r - 1u, prec);
+		return x.mulU32(r - 1u).add(q).divRemU32(r).0;
+	}
+
+	// Exact integer r-th root: returns (s = floor(m^{1/r}), s^r == m) in O(log r * M(L)).
+	def iroot(m: BigUint, r: u32) -> (BigUint, bool) {
+		if (r == 0) return (BigUints.ZERO, (1u / r) == 0);
+		if (r == 1u || m.cmp(BigUints.ONE) <= 0) return (m, true);
+		if (r == 2u) { var s = m.isqrt(); return (s, s.sq().eq(m)); }
+		if (int.!(r) >= m.bitLen()) return (BigUints.ONE, false);
+		var s = irootApprox(m, r).addU32(1u);
+		while (s.pow(r).cmp(m) > 0) s = s.sub(BigUints.ONE);
+		while (s.addU32(1u).pow(r).cmp(m) <= 0) s = s.addU32(1u);
+		return (s, s.pow(r).eq(m));
+	}
+
+	// Bernstein (1998) perfect-power test: returns (isPower, base, maxExp) with m == base^maxExp, maxExp >= 2.
+	def perfectPower(mIn: BigUint) -> (bool, BigUint, u32) {
+		if (mIn.cmp(BigUints.fromU32(4u)) < 0) return (false, mIn, 1u);
+		if (mIn.popcnt() == 1) return (true, BigUints.TWO, u32.!(mIn.bitLen() - 1));
+		var cur = mIn, expAcc = 1u, maxB = cur.bitLen();
+		var comp = Array<bool>.new(maxB + 1);
+		for (p = 2; p <= cur.bitLen(); p++) {
+			if (p < comp.length && comp[p]) continue;
+			if (p < comp.length) { for (j = p * 2; j < comp.length; j += p) comp[j] = true; }
+			var pu = u32.!(p);
+			while (p <= cur.bitLen()) {
+				var cand = irootApprox(cur, pu), mLow = cur.toU64(), matched = false;
+				for (d = 0; d <= 2; d++) {
+					var c = if(d == 0, cand, if(d == 1, cand.addU32(1u), cand.sub(BigUints.ONE)));
+					if (c.cmp(BigUints.TWO) < 0) continue;
+					if (Big2Adic.powMod2k(c, pu, 64).toU64() != mLow) continue;
+					if (c.pow(pu).eq(cur)) { cur = c; expAcc *= pu; matched = true; break; }
+				}
+				if (!matched) break;
+			}
+		}
+		return if(expAcc > 1u, (true, cur, expAcc), (false, mIn, 1u));
+	}
+
+	// Balanced binary-splitting range product prod_{j = lo}^{hi} j in O(M(B) log(hi - lo)).
+	def prodRange(lo: u32, hi: u32) -> BigUint {
+		if (lo > hi) return BigUints.ONE;
+		if (hi == 0) return BigUints.ZERO;
+		if (lo == 0) return BigUints.ZERO;
+		if (lo == hi) return BigUints.fromU32(lo);
+		if (hi == lo + 1u) return BigUints.fromU64(u64.!(lo) * u64.!(hi));
+		var mid = lo + ((hi - lo) >> 1);
+		return prodRange(lo, mid).mul(prodRange(mid + 1u, hi));
+	}
+	private def prodOdds(lo: u32, hi: u32) -> BigUint {
+		var a = lo | 1u, b = if((hi & 1u) == 0, hi - 1u, hi);
+		if (a > b) return BigUints.ONE;
+		if (a == b) return BigUints.fromU32(a);
+		if (b == a + 2u) return BigUints.fromU64(u64.!(a) * u64.!(b));
+		var mid = (a + ((b - a) >> 2) * 2u) | 1u;
+		return prodOdds(a, mid).mul(prodOdds(mid + 2u, b));
+	}
+	private def oddFactorial(n: u32) -> BigUint {
+		if (n <= 1u) return BigUints.ONE;
+		return oddFactorial(n >> 1).mul(prodOdds(3u, n));
+	}
+	def factorial(n: u32) -> BigUint {
+		if (n <= 1u) return BigUints.ONE;
+		var shift = int.!(n) - BigUints.popcnt32(n);
+		return oddFactorial(n).shl(shift);
+	}
+	def binomial(n: u32, kIn: u32) -> BigUint {
+		if (kIn > n) return BigUints.ZERO;
+		var k = if(kIn > n - kIn, n - kIn, kIn);
+		if (k == 0) return BigUints.ONE;
+		if (k == 1u) return BigUints.fromU32(n);
+		return Big2Adic.divExact(prodRange(n - k + 1u, n), factorial(k));
+	}
+	private def fibPair(n: u32) -> (BigUint, BigUint) {
+		if (n == 0) return (BigUints.ZERO, BigUints.ONE);
+		var p = fibPair(n >> 1), a = p.0, b = p.1;
+		var c = a.mul(b.shl(1).sub(a)), d = a.sq().add(b.sq());
+		return if((n & 1u) == 0, (c, d), (d, c.add(d)));
+	}
+	def fib(n: u32) -> BigUint { return fibPair(n).0; }
+	def lucas(n: u32) -> BigUint { var p = fibPair(n); return p.1.shl(1).sub(p.0); }
+}

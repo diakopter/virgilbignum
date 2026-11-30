@@ -1,0 +1,119 @@
+// Copyright 2026 Virgil authors. All rights reserved.
+// See LICENSE for details of Apache 2.0 license.
+
+def ET = LibTests.register("BigExt", _, _);
+def EX = [
+	ET("ntt_mul_and_sq", test_ntt),
+	ET("twos_comp_and_radix36", test_bits_radix),
+	ET("hensel_2adic_divexact_mont", test_2adic_mont),
+	ET("bigrat_and_crt_trees", test_rat_crt),
+	()
+];
+
+def extRand(words: int, seed: u32) -> BigUint {
+	var a = Array<u32>.new(words), x = seed;
+	for (i < words) { x ^= x << 13; x ^= x >> 17; x ^= x << 5; a[i] = x; }
+	if (words > 0 && a[words - 1] == 0) a[words - 1] = 0x80000001u;
+	return BigUints.canon(a);
+}
+
+def test_ntt(t: LibTest) {
+	// Direct NTT vs schoolbook/Karatsuba across sizes, plus max-limb 0xFFFFFFFFu carry stress test.
+	var sizes = [1, 5, 16, 33, 64, 96, 130];
+	for (i < sizes.length) {
+		var w = sizes[i], a = extRand(w, 0x11223344u + u32.!(i * 71)), b = extRand(w, 0x55667788u + u32.!(i * 43));
+		var nttProd = BigNtt.mul(a, b), nttSq = BigNtt.sq(a);
+		t.assert(nttProd.add(nttSq).eq(a.mul(a.add(b))));
+		if (w >= 96) t.assert(a.mul(b).eq(nttProd) && a.sq().eq(nttSq));
+	}
+	var allF = BigUints.ONE.shl(3200).sub(BigUints.ONE); // 100 limbs of 0xFFFFFFFFu
+	var expected = BigUints.ONE.shl(6400).sub(BigUints.ONE.shl(3201)).addU32(1u);
+	t.assert(BigNtt.sq(allF).eq(expected));
+	t.assert(allF.sq().eq(expected));
+}
+
+def test_bits_radix(t: LibTest) {
+	var sv: Array<long> = [-9223372036854775807L, -4294967296L, -1024L, -17L, -1L, 0L, 1L, 17L, 1024L, 4294967297L];
+	for (av in sv) {
+		var ba = BigInts.fromLong(av);
+		t.asserteq(~av, ba.bitNot().toI64());
+		for (k < 63) t.asserteq(int.!((av >> u6.view(k)) & 1L), int.!(ba.testBit(k)));
+		for (bv in sv) {
+			var bb = BigInts.fromLong(bv);
+			t.asserteq(av & bv, ba.bitAnd(bb).toI64());
+			t.asserteq(av | bv, ba.bitOr(bb).toI64());
+			t.asserteq(av ^ bv, ba.bitXor(bb).toI64());
+		}
+	}
+	var x = BigInts.of(true, extRand(16, 0xABCDEF01u)), y = BigInts.of(false, extRand(15, 0x10FEDCBAu));
+	t.assert(x.bitAnd(y).bitNot().eq(x.bitNot().bitOr(y.bitNot())));
+	t.assert(x.bitOr(y).bitNot().eq(x.bitNot().bitAnd(y.bitNot())));
+	t.assert(x.add(x.bitNot()).eq(BigInts.NEG_ONE));
+
+	var bigVal = BigInts.of(true, extRand(20, 0xCAFE5678u));
+	for (base in [2, 3, 5, 7, 8, 10, 12, 16, 20, 32, 36]) {
+		var s = bigVal.toRadix(base), pr = BigInts.parseRadix(s, 0, base);
+		t.asserteq(s.length, pr.0);
+		t.assert(bigVal.eq(pr.1));
+	}
+}
+
+def test_2adic_mont(t: LibTest) {
+	var oddA = extRand(18, 0x77779999u).setBit(0);
+	for (k in [1, 7, 64, 65, 256, 520]) {
+		var inv = Big2Adic.inv2Adic(oddA, k);
+		t.assert(inv.0 && Big2Adic.mulMod2k(oddA, inv.1, k).eq(if(k == 0, BigUints.ZERO, BigUints.ONE)));
+	}
+	t.assert(!Big2Adic.sqrt2Adic(BigUints.fromU32(3u), 5).0);
+	t.assert(!Big2Adic.sqrt2Adic(BigUints.fromU32(8u), 6).0);
+	var rootOrig = extRand(14, 0x33557799u), sqVal = Big2Adic.mulMod2k(rootOrig, rootOrig, 400);
+	var sr = Big2Adic.sqrt2Adic(sqVal, 400);
+	t.assert(sr.0 && Big2Adic.mulMod2k(sr.1, sr.1, 400).eq(sqVal));
+
+	var r5 = Big2Adic.rootOdd2Adic(oddA, 5u, 300);
+	t.assert(r5.0 && Big2Adic.powMod2k(r5.1, 5u, 300).eq(Big2Adic.mod2k(oddA, 300)));
+
+	var f1 = extRand(15, 0x12344321u).shl(19), f2 = extRand(21, 0x87655678u);
+	t.assert(Big2Adic.divExact(f1.mul(f2), f1).eq(f2));
+
+	var m521 = BigUints.ONE.shl(521).sub(BigUints.ONE);
+	var bMod = BigMod.new(m521), bMont = BigMont.new(m521);
+	var base = extRand(17, 0x99887766u), exp = extRand(6, 0x44332211u);
+	t.assert(bMod.mulMod(base, exp).eq(bMont.mulMod(base, exp)));
+	t.assert(bMod.powMod(base, exp).eq(bMont.powMod(base, exp)));
+}
+
+def test_rat_crt(t: LibTest) {
+	var r1 = BigRats.make(BigInts.fromInt(-14), BigInts.fromInt(6)); // -7/3
+	t.assert_string("-7/3", r1.toString());
+	t.asserteq(-3L, r1.floor().toI64());
+	t.asserteq(-2L, r1.ceil().toI64());
+	var pr = BigRats.parse("-7/3", 0);
+	t.asserteq(4, pr.0);
+	t.assert(r1.eq(pr.1));
+
+	// Exact 20th harmonic number H_20 = 55835135 / 15519504.
+	var h = BigRats.ZERO;
+	for (k = 1; k <= 20; k++) h = h.add(BigRats.make(BigInts.ONE, BigInts.fromInt(k)));
+	t.assert_string("55835135/15519504", h.toString());
+	t.assert(h.mul(h.inv()).eq(BigRats.ONE));
+	t.assert(BigRats.make(BigInts.fromInt(2), BigInts.fromInt(3)).pow(-3).eq(BigRats.make(BigInts.fromInt(27), BigInts.fromInt(8))));
+
+	// Multi-modulus CRT product/remainder trees across 9 pairwise-coprime multi-limb primes (> 580 bits).
+	var mods = Array<BigUint>.new(9), curP = BigUints.ONE.shl(64);
+	for (i < 9) { curP = BigPrime.nextPrime(curP.addU32(2u)); mods[i] = curP; }
+	var secret = extRand(17, 0xFEEDFACEu);
+	var rems = BigCrt.multiMod(secret, mods);
+	for (i < 9) t.assert(rems[i].eq(secret.rem(mods[i])));
+	var crt = BigCrt.crtCoprime(rems, mods);
+	t.assert(crt.0 && crt.1.eq(secret));
+
+	// Non-coprime generalized CRT: x == 2 (mod 6), 6 (mod 10), 11 (mod 15) => x == 26 (mod 30); plus conflict test.
+	var gOk = BigCrt.crtGeneral(
+		[BigInts.fromInt(2), BigInts.fromInt(6), BigInts.fromInt(11)],
+		[BigUints.fromU32(6u), BigUints.fromU32(10u), BigUints.fromU32(15u)]
+	);
+	t.assert(gOk.0 && gOk.1.toU32() == 26u && gOk.2.toU32() == 30u);
+	var gBad = BigCrt.crtGeneral([BigInts.ONE, BigInts.TWO], [BigUints.fromU32(6u), BigUints.fromU32(4u)]);
+	t.assert(!gBad.0);
+}

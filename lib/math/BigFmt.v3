@@ -1,0 +1,202 @@
+// Copyright 2026 Virgil authors. All rights reserved.
+// See LICENSE for details of Apache 2.0 license.
+
+// Sub-quadratic O(M(L) log L) power-tree conversion for arbitrary radix 2..36 and O(L) hex/binary fast paths.
+component BigFmt {
+	private def DIGITS = "0123456789abcdefghijklmnopqrstuvwxyz";
+
+	private def digitVal(ch: byte) -> int {
+		if (ch >= '0' && ch <= '9') return ch - '0';
+		if (ch >= 'a' && ch <= 'z') return ch - 'a' + 10;
+		if (ch >= 'A' && ch <= 'Z') return ch - 'A' + 10;
+		return -1;
+	}
+	private def chunkSpec(base: int) -> (int, u32) {
+		var w = 1, p = u64.!(base), b = u64.!(base);
+		while (p * b <= 0xFFFFFFFFuL) { p *= b; w++; }
+		return (w, u32.view(p));
+	}
+	private def copySlice(a: Range<byte>) -> string {
+		var out = Array<byte>.new(a.length);
+		for (i < a.length) out[i] = a[i];
+		return out;
+	}
+	private def emitU32Radix(v: u32, base: u32, w0: int, pad: bool, out: Array<byte>, pos: int) -> int {
+		if (pad) {
+			var t = v;
+			for (i = w0 - 1; i >= 0; i--) { out[pos + i] = DIGITS[t % base]; t /= base; }
+			return pos + w0;
+		}
+		if (v == 0) { out[pos] = '0'; return pos + 1; }
+		var tmp = Array<byte>.new(32), n = 0, t = v;
+		while (t != 0) { tmp[n++] = DIGITS[t % base]; t /= base; }
+		for (i < n) out[pos + i] = tmp[n - 1 - i];
+		return pos + n;
+	}
+	private def emitTree(x: BigUint, k: int, base: u32, w0: int, pad: bool, mods: Array<BigMod>, out: Array<byte>, pos: int) -> int {
+		if (k < 0) return emitU32Radix(x.toU32(), base, w0, pad, out, pos);
+		var m = mods[k];
+		if (x.cmp(m.modN) < 0) {
+			if (!pad) return emitTree(x, k - 1, base, w0, false, mods, out, pos);
+			var zLen = w0 << u5.view(k);
+			for (i < zLen) out[pos + i] = '0';
+			return emitTree(x, k - 1, base, w0, true, mods, out, pos + zLen);
+		}
+		var qr = m.divRem(x);
+		pos = emitTree(qr.0, k - 1, base, w0, pad, mods, out, pos);
+		return emitTree(qr.1, k - 1, base, w0, true, mods, out, pos);
+	}
+	def renderPosRadix(x: BigUint, base: int, out: Array<byte>, pos: int) -> int {
+		if (base < 2 || base > 36) return 0;
+		if (x.isZero()) { out[pos] = '0'; return 1; }
+		var cs = chunkSpec(base), w0 = cs.0, p0 = BigUints.fromU32(cs.1), bu = u32.!(base);
+		if (x.cmp(p0) < 0) return emitU32Radix(x.toU32(), bu, w0, false, out, pos) - pos;
+		var pows = Array<BigUint>.new(32), n = 0, cur = p0;
+		while (cur.cmp(x) <= 0) { pows[n++] = cur; if (cur.bitLen() * 2 - 1 > x.bitLen()) break; cur = cur.sq(); }
+		var mods = Array<BigMod>.new(n);
+		for (i < n) mods[i] = BigMod.new(pows[i]);
+		return emitTree(x, n - 1, bu, w0, false, mods, out, pos) - pos;
+	}
+	def renderPosDecimal(x: BigUint, out: Array<byte>, pos: int) -> int { return renderPosRadix(x, 10, out, pos); }
+	def renderDecimal(x: BigInt, out: Array<byte>, pos: int) -> int {
+		if (x.isNeg) { out[pos] = '-'; return 1 + renderPosRadix(x.mag, 10, out, pos + 1); }
+		return renderPosRadix(x.mag, 10, out, pos);
+	}
+	def toRadix(x: BigUint, base: int) -> string {
+		if (base == 16) return toHex(x);
+		if (base == 2) return toBin(x);
+		var cap = if(base >= 10, ((x.bitLen() * 1234) >> 12) + 2, x.bitLen() + 2);
+		var buf = Array<byte>.new(cap), n = renderPosRadix(x, base, buf, 0);
+		return copySlice(buf[0 ... n]);
+	}
+	def toRadixSigned(x: BigInt, base: int) -> string {
+		if (base == 16) return toHexSigned(x);
+		var cap = if(base >= 10, ((x.mag.bitLen() * 1234) >> 12) + 3, x.mag.bitLen() + 3), buf = Array<byte>.new(cap), p = 0;
+		if (x.isNeg) buf[p++] = '-';
+		p += renderPosRadix(x.mag, base, buf, p);
+		return copySlice(buf[0 ... p]);
+	}
+	def toDec(x: BigUint) -> string { return toRadix(x, 10); }
+	def toDecSigned(x: BigInt) -> string { return toRadixSigned(x, 10); }
+
+	private def evalTree(d: Range<byte>, base: u32, w0: int, pows: Array<BigUint>) -> BigUint {
+		var n = d.length;
+		if (n == 0) return BigUints.ZERO;
+		if (n <= w0) {
+			var v = 0u;
+			for (i < n) v = v * base + u32.!(digitVal(d[i]));
+			return BigUints.fromU32(v);
+		}
+		var k = 0;
+		while ((w0 << u5.view(k + 1)) < n) k++;
+		var split = n - (w0 << u5.view(k));
+		return evalTree(d[0 ... split], base, w0, pows).mul(pows[k]).add(evalTree(d[split ... n], base, w0, pows));
+	}
+	def parsePosRadix(a: Range<byte>, pos: int, base: int) -> (int, BigUint) {
+		if (base < 2 || base > 36 || pos < 0 || pos >= a.length) return (-1, BigUints.ZERO);
+		if (base == 16) return parseHex(a, pos);
+		if (base == 2) return parseBin(a, pos);
+		var s = pos;
+		while (s < a.length) { var dv = digitVal(a[s]); if (dv < 0 || dv >= base) break; s++; }
+		var len = s - pos;
+		if (len == 0) return (-1, BigUints.ZERO);
+		var nz = pos;
+		while (nz < s && a[nz] == '0') nz++;
+		var rem = s - nz;
+		if (rem == 0) return (len, BigUints.ZERO);
+		var cs = chunkSpec(base), w0 = cs.0, bu = u32.!(base);
+		if (rem <= w0) return (len, evalTree(a[nz ... s], bu, w0, null));
+		var pows = Array<BigUint>.new(32), cur = BigUints.fromU32(cs.1), k = 0;
+		while ((w0 << u5.view(k)) < rem) { pows[k++] = cur; if ((w0 << u5.view(k)) < rem) cur = cur.sq(); }
+		return (len, evalTree(a[nz ... s], bu, w0, pows));
+	}
+	def parseRadix(a: Range<byte>, pos: int, base: int) -> (int, BigInt) {
+		if (pos < 0 || pos >= a.length || base < 2 || base > 36) return (-1, BigInts.ZERO);
+		if (a[pos] == '-' || a[pos] == '+') {
+			var neg = (a[pos] == '-'), r = parsePosRadix(a, pos + 1, base);
+			return if(r.0 > 0, (1 + r.0, BigInts.of(neg, r.1)), (r.0 - 1, BigInts.ZERO));
+		}
+		var r = parsePosRadix(a, pos, base);
+		return if(r.0 > 0, (r.0, BigInt(false, r.1)), (r.0, BigInts.ZERO));
+	}
+	def parsePosDecimal(a: Range<byte>, pos: int) -> (int, BigUint) { return parsePosRadix(a, pos, 10); }
+	def parseDecimal(a: Range<byte>, pos: int) -> (int, BigInt) { return parseRadix(a, pos, 10); }
+
+	def toHex(x: BigUint) -> string { return renderHex0(x, false, false); }
+	def to0xHex(x: BigUint) -> string { return renderHex0(x, false, true); }
+	def toHexSigned(x: BigInt) -> string { return renderHex0(x.mag, x.isNeg, false); }
+	def to0xHexSigned(x: BigInt) -> string { return renderHex0(x.mag, x.isNeg, true); }
+	private def renderHex0(x: BigUint, neg: bool, pfx: bool) -> string {
+		var b = x.bitLen(), pLen = (if(neg, 1, 0)) + (if(pfx, 2, 0));
+		if (b == 0) {
+			var z = Array<byte>.new((if(pfx, 2, 0)) + 1), p = 0;
+			if (pfx) { z[p++] = '0'; z[p++] = 'x'; }
+			z[p] = '0';
+			return z;
+		}
+		var nibs = (b + 3) >> 2, out = Array<byte>.new(pLen + nibs), p = 0;
+		if (neg) out[p++] = '-';
+		if (pfx) { out[p++] = '0'; out[p++] = 'x'; }
+		for (i = nibs - 1; i >= 0; i--) out[p++] = DIGITS[(x.limbs[i >> 3] >> u5.view((i & 7) << 2)) & 0xFu];
+		return out;
+	}
+	def toBin(x: BigUint) -> string {
+		var b = x.bitLen();
+		if (b == 0) return "0";
+		var out = Array<byte>.new(b);
+		for (i < b) out[i] = byte.view('0' + x.bit(b - 1 - i));
+		return out;
+	}
+	def parseHex(a: Range<byte>, pos: int) -> (int, BigUint) { return parseHex0(a, pos, 0); }
+	def parse0xHex(a: Range<byte>, pos: int) -> (int, BigUint) {
+		if (pos < 0 || pos >= a.length - 2 || a[pos] != '0') return (-1, BigUints.ZERO);
+		var x = a[pos + 1];
+		return if(x != 'x' && x != 'X', (-2, BigUints.ZERO), parseHex0(a, pos + 2, 2));
+	}
+	private def parseHex0(a: Range<byte>, pos: int, pfx: int) -> (int, BigUint) {
+		if (pos < 0 || pos >= a.length) return (-1 - pfx, BigUints.ZERO);
+		var s = pos;
+		while (s < a.length) { var dv = digitVal(a[s]); if (dv < 0 || dv >= 16) break; s++; }
+		var len = s - pos;
+		if (len == 0) return (-1 - pfx, BigUints.ZERO);
+		var nz = pos;
+		while (nz < s && a[nz] == '0') nz++;
+		var rem = s - nz;
+		if (rem == 0) return (len + pfx, BigUints.ZERO);
+		var r = Array<u32>.new((rem + 7) >> 3);
+		for (i < rem) r[i >> 3] |= u32.!(digitVal(a[s - 1 - i])) << u5.view((i & 7) << 2);
+		return (len + pfx, BigUints.canon(r));
+	}
+	def parseBin(a: Range<byte>, pos: int) -> (int, BigUint) { return parseBin0(a, pos, 0); }
+	def parse0bBin(a: Range<byte>, pos: int) -> (int, BigUint) {
+		if (pos < 0 || pos >= a.length - 2 || a[pos] != '0') return (-1, BigUints.ZERO);
+		var b = a[pos + 1];
+		return if(b != 'b' && b != 'B', (-2, BigUints.ZERO), parseBin0(a, pos + 2, 2));
+	}
+	private def parseBin0(a: Range<byte>, pos: int, pfx: int) -> (int, BigUint) {
+		if (pos < 0 || pos >= a.length) return (-1 - pfx, BigUints.ZERO);
+		var s = pos;
+		while (s < a.length && (a[s] == '0' || a[s] == '1')) s++;
+		var len = s - pos;
+		if (len == 0) return (-1 - pfx, BigUints.ZERO);
+		var nz = pos;
+		while (nz < s && a[nz] == '0') nz++;
+		var rem = s - nz;
+		if (rem == 0) return (len + pfx, BigUints.ZERO);
+		var r = Array<u32>.new((rem + 31) >> 5);
+		for (i < rem) if (a[s - 1 - i] == '1') r[i >> 5] |= 1u << u5.view(i & 31);
+		return (len + pfx, BigUints.canon(r));
+	}
+	def parseAuto(a: Range<byte>, pos: int) -> (int, BigInt) {
+		if (pos < 0 || pos >= a.length) return (-1, BigInts.ZERO);
+		var neg = false, p = pos, pfx = 0;
+		if (a[p] == '-' || a[p] == '+') { neg = (a[p] == '-'); p++; pfx = 1; }
+		if (p + 2 <= a.length && a[p] == '0') {
+			var c = a[p + 1];
+			if (c == 'x' || c == 'X') { var r = parse0xHex(a, p); return if(r.0 > 0, (pfx + r.0, BigInts.of(neg, r.1)), (r.0 - pfx, BigInts.ZERO)); }
+			if (c == 'b' || c == 'B') { var r = parse0bBin(a, p); return if(r.0 > 0, (pfx + r.0, BigInts.of(neg, r.1)), (r.0 - pfx, BigInts.ZERO)); }
+		}
+		var r = parsePosRadix(a, p, 10);
+		return if(r.0 > 0, (pfx + r.0, BigInts.of(neg, r.1)), (r.0 - pfx, BigInts.ZERO));
+	}
+}

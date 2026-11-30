@@ -1,0 +1,156 @@
+// Copyright 2026 Virgil authors. All rights reserved.
+// See LICENSE for details of Apache 2.0 license.
+
+def UT = LibTests.register("BigUint", _, _);
+def UX = [
+	UT("canon_and_bits", test_uint_canon_bits),
+	UT("bytes_endian", test_uint_bytes),
+	UT("add_sub_kara", test_uint_kara),
+	UT("divrem_and_mod", test_uint_divmod),
+	UT("isqrt_exact", test_uint_isqrt),
+	()
+];
+
+def randUint(words: int, seed: u32) -> BigUint {
+	var a = Array<u32>.new(words), x = seed;
+	for (i < words) { x ^= x << 13; x ^= x >> 17; x ^= x << 5; a[i] = x; }
+	if (words > 0 && a[words - 1] == 0) a[words - 1] = 0x80000001u;
+	return BigUints.canon(a);
+}
+
+def assertUintEq(t: LibTest, exp: BigUint, got: BigUint) {
+	if (!exp.eq(got)) t.fail2("expected %s, got %s", exp.toHex(), got.toHex());
+}
+
+def test_uint_canon_bits(t: LibTest) {
+	var defVal: BigUint;
+	t.assert(defVal.isZero());
+	t.asserteq(0, defVal.bitLen());
+	t.asserteq(0, defVal.ctz());
+	t.asserteq(0, defVal.popcnt());
+	assertUintEq(t, BigUints.ZERO, defVal);
+
+	var raw: Array<u32> = [7u, 0u, 0u];
+	var c = BigUints.fromLimbs(raw);
+	raw[0] = 99u;
+	t.asserteq(7u, c.toU32());
+	t.asserteq(1, c.wordLen());
+	t.asserteq(3, c.bitLen());
+	t.asserteq(3, c.popcnt());
+
+	var x = BigUints.ONE.shl(130).setBit(65).setBit(0);
+	t.asserteq(131, x.bitLen());
+	t.asserteq(0, x.ctz());
+	t.asserteq(3, x.popcnt());
+	t.asserteq(1, int.!(x.bit(130)));
+	t.asserteq(1, int.!(x.bit(65)));
+	t.asserteq(0, int.!(x.bit(64)));
+	var y = x.clearBit(0);
+	t.asserteq(65, y.ctz());
+	t.asserteq(2, y.popcnt());
+	assertUintEq(t, x, y.flipBit(0));
+	assertUintEq(t, y.shr(65), y.shl(-65));
+
+	var a = randUint(9, 0x13579BDFu), b = randUint(7, 0x2468ACE0u);
+	assertUintEq(t, a.bitOr(b), a.bitXor(b).add(a.bitAnd(b)));
+}
+
+def test_uint_bytes(t: LibTest) {
+	t.asserteq(0, BigUints.ZERO.toBytesLE().length);
+	t.asserteq(0, BigUints.ZERO.toBytesBE().length);
+	assertUintEq(t, BigUints.ZERO, BigUints.fromBytesLE([0, 0, 0]));
+	assertUintEq(t, BigUints.ZERO, BigUints.fromBytesBE([0, 0, 0]));
+
+	var v = BigUints.fromU64(0x0123456789ABCDEFuL).shl(40).add(BigUints.fromU64(0xFEDCBA9876uL));
+	assertUintEq(t, v, BigUints.fromBytesLE(v.toBytesLE()));
+	assertUintEq(t, v, BigUints.fromBytesBE(v.toBytesBE()));
+	var le = v.toBytesLE(), be = v.toBytesBE();
+	t.asserteq(le.length, be.length);
+	for (i < le.length) t.asserteq(le[i], be[le.length - 1 - i]);
+}
+
+def test_uint_kara(t: LibTest) {
+	var allOnes = BigUints.ONE.shl(128).sub(BigUints.ONE);
+	assertUintEq(t, BigUints.ONE.shl(128), allOnes.addU32(1u));
+	assertUintEq(t, BigUints.ZERO, BigUints.fromU32(5u).sub(BigUints.fromU32(9u)));
+	var sd = BigUints.fromU32(5u).subAbs(BigUints.fromU32(9u));
+	t.assert(sd.0);
+	t.asserteq(4u, sd.1.toU32());
+
+	var sizes = [1, 2, 7, 8, 9, 16, 17, 35, 64, 129];
+	for (i < sizes.length) {
+		var w = sizes[i];
+		var a = randUint(w, 0x1234567u + u32.!(i * 97)), b = randUint(w, 0x89ABCDEFu + u32.!(i * 53));
+		var lhs = a.add(b).sq();
+		var rhs = a.sq().add(a.mul(b).shl(1)).add(b.sq());
+		assertUintEq(t, lhs, rhs);
+		var hi = a.max(b), lo = a.min(b);
+		assertUintEq(t, hi.sq().sub(lo.sq()), hi.sub(lo).mul(hi.add(lo)));
+	}
+	var uBig = randUint(45, 0xCAFEBABEu), uSmall = randUint(3, 0x31415926u);
+	assertUintEq(t, uBig.mul(uSmall), uSmall.mul(uBig));
+	assertUintEq(t, BigUints.ONE, BigUints.ZERO.pow(0u));
+	assertUintEq(t, BigUints.ZERO, BigUints.ZERO.pow(999999u));
+	assertUintEq(t, BigUints.ONE, BigUints.ONE.pow(0xFFFFFFFFu));
+	assertUintEq(t, BigUints.fromU64(12157665459056928801uL), BigUints.fromU32(3u).pow(40u));
+}
+
+def test_uint_divmod(t: LibTest) {
+	var d32 = BigUints.fromU32(0x80000000u), m32 = BigMod.new(d32);
+	var x32 = BigUints.fromU64(0x123456789ABCDEF0uL);
+	var qr32 = m32.divRem(x32);
+	assertUintEq(t, x32, qr32.0.mul(d32).add(qr32.1));
+	t.assert(qr32.1.cmp(d32) < 0);
+
+	var dFast = BigUints.ONE.shl(256).sub(BigUints.fromU32(189u));
+	var qExp = BigUints.fromU32(987654321u);
+	var xFast = dFast.mul(qExp).add(dFast.sub(BigUints.ONE));
+	var qrFast = xFast.divRem(dFast);
+	assertUintEq(t, qExp, qrFast.0);
+	assertUintEq(t, dFast.sub(BigUints.ONE), qrFast.1);
+
+	var dPairs = [1, 2, 3, 5, 8, 16, 33];
+	for (i < dPairs.length) {
+		var dw = dPairs[i], d = randUint(dw, 0x77771111u + u32.!(i * 31));
+		var x = randUint(dw * 5 + 7, 0x55AA55AAu + u32.!(i * 19));
+		var qr = x.divRem(d);
+		t.assert(qr.1.cmp(d) < 0);
+		assertUintEq(t, x, qr.0.mul(d).add(qr.1));
+	}
+	var bigDiv = randUint(4, 0xA5A5A5A5u), hugeX = randUint(128, 0x5A5A5A5Au);
+	var qrHuge = hugeX.divRem(bigDiv);
+	t.assert(qrHuge.1.cmp(bigDiv) < 0);
+	assertUintEq(t, hugeX, qrHuge.0.mul(bigDiv).add(qrHuge.1));
+
+	t.assert(BigMod.new(BigUints.ONE).powMod(BigUints.fromU32(9u), BigUints.ZERO).isZero());
+	var m521 = BigUints.ONE.shl(521).sub(BigUints.ONE), ctx521 = BigMod.new(m521);
+	assertUintEq(t, BigUints.ONE, ctx521.powMod(BigUints.TWO, BigUints.fromU32(521u)));
+	assertUintEq(t, BigUints.fromU32(3u), ctx521.powMod(BigUints.fromU32(3u), m521));
+	var ma = randUint(17, 0x11112222u), mb = randUint(17, 0x33334444u);
+	assertUintEq(t, ctx521.mod(ma), ctx521.subMod(ctx521.addMod(ma, mb), mb));
+}
+
+def checkIsqrt(t: LibTest, m: BigUint) {
+	var s = m.isqrt();
+	t.assert(s.sq().cmp(m) <= 0);
+	t.assert(m.cmp(s.addU32(1u).sq()) < 0);
+}
+
+def test_uint_isqrt(t: LibTest) {
+	for (v < 20u) checkIsqrt(t, BigUints.fromU32(v));
+	checkIsqrt(t, BigUints.fromU64(0xFFFFFFFFuL));
+	checkIsqrt(t, BigUints.fromU64(0x100000000uL));
+	checkIsqrt(t, BigUints.fromU64(0xFFFFFFFFFFFFFFFFuL));
+	var bits = [65, 127, 128, 256, 513, 1024, 2048];
+	for (b in bits) {
+		var p = BigUints.ONE.shl(b);
+		checkIsqrt(t, p.sub(BigUints.ONE));
+		checkIsqrt(t, p);
+		checkIsqrt(t, p.addU32(1u));
+		var r = randUint((b + 31) >> 5, 0x9E3779B9u ^ u32.!(b));
+		var r2 = r.sq();
+		assertUintEq(t, r, r2.isqrt());
+		checkIsqrt(t, r2.sub(BigUints.ONE));
+		checkIsqrt(t, r2.add(r.shl(1)));
+	}
+}

@@ -1,0 +1,166 @@
+// Copyright 2026 Virgil authors. All rights reserved.
+// See LICENSE for details of Apache 2.0 license.
+
+// Modular-exponentiation-bound O(L * M(L)) primitives: sliding-window & Shamir-Straus powMod,
+// Baillie-PSW (1980) primality, Cipolla (1903) sqrtModPrime, and end-to-end prime Cornacchia.
+component BigPrime {
+	private def SMALL_PRIMES: Array<u32> = [2u, 3u, 5u, 7u, 11u, 13u, 17u, 19u, 23u, 29u, 31u, 37u, 41u, 43u, 47u, 53u];
+
+	// 4-bit odd sliding-window modular exponentiation base^exp mod ctx.modN.
+	def powModWin(ctx: BigMod, base: BigUint, exp: BigUint) -> BigUint {
+		if (ctx.modN.isOne()) return BigUints.ZERO;
+		var eb = exp.bitLen();
+		if (eb == 0) return BigUints.ONE;
+		var b1 = ctx.mod(base);
+		if (eb <= 8) return ctx.powMod(b1, exp);
+		var b2 = ctx.sqMod(b1), tab = Array<BigUint>.new(8);
+		tab[0] = b1;
+		for (i = 1; i < 8; i++) tab[i] = ctx.mulMod(tab[i - 1], b2);
+		var acc = BigUints.ONE, i = eb - 1;
+		while (i >= 0) {
+			if (exp.bit(i) == 0) { acc = ctx.sqMod(acc); i--; continue; }
+			var lo = if(i >= 3, i - 3, 0);
+			while (exp.bit(lo) == 0) lo++;
+			var win = 0;
+			for (j = i; j >= lo; j--) { acc = ctx.sqMod(acc); win = (win << 1) | int.!(exp.bit(j)); }
+			acc = ctx.mulMod(acc, tab[win >> 1]);
+			i = lo - 1;
+		}
+		return acc;
+	}
+
+	// Shamir-Straus simultaneous multi-exponentiation prod_i bases[i]^exps[i] mod ctx.modN.
+	def multiPowMod(ctx: BigMod, bases: Range<BigUint>, exps: Range<BigUint>) -> BigUint {
+		if (ctx.modN.isOne()) return BigUints.ZERO;
+		var m = bases.length;
+		if (m == 0 || exps.length != m) return BigUints.ONE;
+		var maxB = 0, bMod = Array<BigUint>.new(m);
+		for (i < m) { bMod[i] = ctx.mod(bases[i]); var b = exps[i].bitLen(); if (b > maxB) maxB = b; }
+		if (maxB == 0) return BigUints.ONE;
+		if (m == 2) {
+			var b01 = ctx.mulMod(bMod[0], bMod[1]), acc = BigUints.ONE;
+			for (i = maxB - 1; i >= 0; i--) {
+				acc = ctx.sqMod(acc);
+				var k = (int.!(exps[0].bit(i)) << 1) | int.!(exps[1].bit(i));
+				if (k == 1) acc = ctx.mulMod(acc, bMod[1]);
+				else if (k == 2) acc = ctx.mulMod(acc, bMod[0]);
+				else if (k == 3) acc = ctx.mulMod(acc, b01);
+			}
+			return acc;
+		}
+		var acc = BigUints.ONE;
+		for (i = maxB - 1; i >= 0; i--) {
+			acc = ctx.sqMod(acc);
+			for (j < m) if (exps[j].bit(i) == 1) acc = ctx.mulMod(acc, bMod[j]);
+		}
+		return acc;
+	}
+
+	private def div2ModOdd(x: BigUint, modN: BigUint) -> BigUint {
+		return if(x.isOdd(), x.add(modN).shr(1), x.shr(1));
+	}
+	private def millerRabinBase2(ctx: BigMod, n: BigUint) -> bool {
+		var nm1 = n.sub(BigUints.ONE), s = nm1.ctz(), d = nm1.shr(s);
+		var x = powModWin(ctx, BigUints.TWO, d);
+		if (x.isOne() || x.eq(nm1)) return true;
+		for (r = 1; r < s; r++) {
+			x = ctx.sqMod(x);
+			if (x.eq(nm1)) return true;
+			if (x.isOne()) return false;
+		}
+		return false;
+	}
+	private def strongLucasSelfridge(ctx: BigMod, n: BigUint) -> bool {
+		var dAbs = 5, sign = 1, dSigned = 5, trials = 0;
+		while (true) {
+			dSigned = sign * dAbs;
+			var kr = BigJacobi.kronecker(BigInts.fromInt(dSigned), BigInts.fromUint(n));
+			if (kr == -1) break;
+			if (kr == 0 && n.cmp(BigUints.fromU32(u32.!(dAbs))) > 0) return false;
+			trials++;
+			if (trials == 4 && n.isqrt().sq().eq(n)) return false;
+			dAbs += 2; sign = 0 - sign;
+		}
+		var qSigned = (1 - dSigned) / 4;
+		var dMod = BigInts.fromInt(dSigned).modEuclid(n), qMod = BigInts.fromInt(qSigned).modEuclid(n);
+		var np1 = n.addU32(1u), s = np1.ctz(), m = np1.shr(s);
+		var u = BigUints.ONE, v = BigUints.ONE, qk = qMod;
+		for (i = m.bitLen() - 2; i >= 0; i--) {
+			u = ctx.mulMod(u, v);
+			v = ctx.subMod(ctx.sqMod(v), ctx.addMod(qk, qk));
+			qk = ctx.sqMod(qk);
+			if (m.bit(i) == 1) {
+				var uNext = div2ModOdd(ctx.addMod(u, v), n);
+				var vNext = div2ModOdd(ctx.addMod(ctx.mulMod(dMod, u), v), n);
+				u = uNext; v = vNext; qk = ctx.mulMod(qk, qMod);
+			}
+		}
+		if (u.isZero() || v.isZero()) return true;
+		for (r = 1; r < s; r++) {
+			v = ctx.subMod(ctx.sqMod(v), ctx.addMod(qk, qk));
+			if (v.isZero()) return true;
+			qk = ctx.sqMod(qk);
+		}
+		return false;
+	}
+
+	// Baillie-PSW primality test (deterministic below 2^64; zero known composite pseudoprimes).
+	def isPrime(n: BigUint) -> bool {
+		if (n.cmp(BigUints.TWO) < 0) return false;
+		for (p in SMALL_PRIMES) {
+			if (n.eq(BigUints.fromU32(p))) return true;
+			if (n.divRemU32(p).1 == 0) return false;
+		}
+		var ctx = BigMod.new(n);
+		return millerRabinBase2(ctx, n) && strongLucasSelfridge(ctx, n);
+	}
+	def nextPrime(n: BigUint) -> BigUint {
+		if (n.cmp(BigUints.TWO) <= 0) return BigUints.TWO;
+		var c = if(n.isOdd(), n, n.addU32(1u));
+		while (!isPrime(c)) c = c.addU32(2u);
+		return c;
+	}
+
+	// Cipolla (1903) modular square root in F_p[sqrt(t^2 - a)]: expected O(L * M(L)) for all primes p.
+	def sqrtModPrime(aIn: BigUint, p: BigUint) -> (bool, BigUint) {
+		if (p.cmp(BigUints.TWO) < 0) return (false, BigUints.ZERO);
+		if (p.eq(BigUints.TWO)) return (true, BigUints.fromU32(aIn.toU32() & 1u));
+		if (!p.isOdd()) return (false, BigUints.ZERO);
+		var ctx = BigMod.new(p), a = ctx.mod(aIn);
+		if (a.isZero()) return (true, BigUints.ZERO);
+		if (BigJacobi.jacobi(BigInts.fromUint(a), p) != 1) return (false, BigUints.ZERO);
+		if ((p.toU32() & 3u) == 3u) {
+			var r = powModWin(ctx, a, p.addU32(1u).shr(2));
+			return (true, r.min(p.sub(r)));
+		}
+		var t = BigUints.ONE, w2 = BigUints.ZERO;
+		while (true) {
+			w2 = ctx.subMod(ctx.sqMod(t), a);
+			if (w2.isZero()) return (true, t.min(p.sub(t)));
+			if (BigJacobi.jacobi(BigInts.fromUint(w2), p) == -1) break;
+			t = t.addU32(1u);
+		}
+		var exp = p.addU32(1u).shr(1), eb = exp.bitLen();
+		var r0 = t, r1 = BigUints.ONE;
+		for (i = eb - 2; i >= 0; i--) {
+			var nr0 = ctx.addMod(ctx.sqMod(r0), ctx.mulMod(ctx.sqMod(r1), w2));
+			var rt = ctx.mulMod(r0, r1), nr1 = ctx.addMod(rt, rt);
+			r0 = nr0; r1 = nr1;
+			if (exp.bit(i) == 1) {
+				var mr0 = ctx.addMod(ctx.mulMod(r0, t), ctx.mulMod(r1, w2));
+				var mr1 = ctx.addMod(ctx.mulMod(r1, t), r0);
+				r0 = mr0; r1 = mr1;
+			}
+		}
+		return (true, r0.min(p.sub(r0)));
+	}
+
+	// End-to-end prime Cornacchia: solves x^2 + d * y^2 == p for prime p >= 2 and d >= 1.
+	def cornacchiaPrime(d: BigUint, p: BigUint) -> (bool, BigUint, BigUint) {
+		if (d.isZero() || p.cmp(BigUints.TWO) < 0) return (false, BigUints.ZERO, BigUints.ZERO);
+		if (p.eq(BigUints.TWO)) return if(d.isOne(), (true, BigUints.ONE, BigUints.ONE), (false, BigUints.ZERO, BigUints.ZERO));
+		var negD = BigInts.fromUint(d).neg().modEuclid(p);
+		var rt = sqrtModPrime(negD, p);
+		return if(!rt.0, (false, BigUints.ZERO, BigUints.ZERO), BigGcd.cornacchia(d, p, rt.1));
+	}
+}
