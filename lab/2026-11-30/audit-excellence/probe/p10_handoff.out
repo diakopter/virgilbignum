@@ -1,0 +1,60 @@
+# path: lab/2026-11-30/audit-excellence/probe/p10_handoff.out
+# baseline: a4e7096
+w=768 toom5_us=3617 ntt5_us=6472
+w=896 toom5_us=4268 ntt5_us=6828
+w=1024 toom5_us=8522 ntt5_us=6431
+w=1152 toom5_us=9172 ntt5_us=13401
+w=1536 toom5_us=11071 ntt5_us=13039
+fib_6000: gcd_us=1179 jac_us=1062
+fib_12000: gcd_us=3376 (pct=286) jac_us=3139 (pct=295)
+fib_24000: gcd_us=10344 (pct=306) jac_us=9935 (pct=316)
+fib_48000: gcd_us=29637 (pct=286) jac_us=33474 (pct=336)
+=== full test.sh ===
+v3i        20/20 Big* tests ok
+v3i -ra    20/20 Big* tests ok
+##>20 lib tests
+##+BigFuzz:ieee754_exact_ties_subnorm
+##-ok
+##+BigFuzz:narrowing_leb128_twos_emit
+##-ok
+##+BigFuzz:forced_crossover_seams
+##-ok
+##+BigKernel:fft_toom3_mullow_divscaled
+##-ok
+##+BigTheory:bpsw_cipolla_shamir
+##-ok
+##+BigTheory:iroot_perfect_power_comb
+##-ok
+##+BigTheory:rat_recon_and_cornacchia
+##-ok
+##+BigTheory:jacobi_and_kronecker
+##-ok
+##+BigExt:bigrat_and_crt_trees
+##-ok
+##+BigExt:hensel_2adic_divexact_mont
+##-ok
+##+BigExt:twos_comp_and_radix36
+##-ok
+##+BigExt:ntt_mul_and_sq
+##-ok
+##+BigInt:fmt_subquadratic
+##-ok
+##+BigInt:hgcd_egcd_modinv
+##-ok
+##+BigInt:signed_ring_and_div
+##-ok
+##+BigUint:isqrt_exact
+##-ok
+##+BigUint:divrem_and_mod
+##-ok
+##+BigUint:add_sub_kara
+##-ok
+##+BigUint:bytes_endian
+##-ok
+##+BigUint:canon_and_bits
+##-ok
+x86-64     20/20 Big* tests ok
+jvm        20/20 Big* tests ok
+x86-64     FullVirgilLib    ok
+div-zero   10/10 v3i+x86-64 ok
+FAIL ScaleGate hgcd_fib: t1=3642us t2=12453us

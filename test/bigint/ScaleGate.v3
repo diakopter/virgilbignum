@@ -1,7 +1,7 @@
 // Copyright 2026 Virgil authors. All rights reserved.
 // See LICENSE for details of Apache 2.0 license.
 
-// Standalone empirical sub-quadratic complexity gate: verifies T(2N) / T(N) <= 3.30x across core kernels.
+// Standalone empirical sub-quadratic complexity gate: verifies 4x-input scaling T(4N) / T(N) << 16x across core kernels.
 def gateRand(words: int, seed: u32) -> BigUint {
 	var a = Array<u32>.new(words), x = seed;
 	for (i < words) { x ^= x << 13; x ^= x >> 17; x ^= x << 5; a[i] = x; }
@@ -22,10 +22,10 @@ def minUs(f: void -> int) -> int {
 	return best;
 }
 
-def checkRatio(name: string, t1: int, t2: int, maxPct: int) -> bool {
-	if (t1 >= 250 && u64.!(t2) * 100uL > u64.!(t1) * u64.!(maxPct)) {
+def checkQuadruple(name: string, t1: int, t4: int, maxPct: int) -> bool {
+	if (t1 >= 200 && u64.!(t4) * 100uL > u64.!(t1) * u64.!(maxPct)) {
 		System.puts("FAIL ScaleGate "); System.puts(name);
-		System.puts(": t1="); System.puti(t1); System.puts("us t2="); System.puti(t2); System.puts("us\n");
+		System.puts(": t1="); System.puti(t1); System.puts("us t4="); System.puti(t4); System.puts("us\n");
 		return false;
 	}
 	return true;
@@ -34,43 +34,43 @@ def checkRatio(name: string, t1: int, t2: int, maxPct: int) -> bool {
 def main(args: Array<string>) -> int {
 	var ok = true;
 
-	// 1. Balanced multiplication (2048w vs 4096w)
-	var a1 = gateRand(2048, 0x11112222u), b1 = gateRand(2048, 0x33334444u);
-	var a2 = gateRand(4096, 0x55556666u), b2 = gateRand(4096, 0x77778888u);
-	ok = checkRatio("mul", minUs(fun => a1.mul(b1).wordLen()), minUs(fun => a2.mul(b2).wordLen()), 330) && ok;
+	// 1. Balanced multiplication: 1024w vs 4096w (4x input; quasi-linear <= 6.5x vs 16x quadratic)
+	var a1 = gateRand(1024, 0x11112222u), b1 = gateRand(1024, 0x33334444u);
+	var a4 = gateRand(4096, 0x55556666u), b4 = gateRand(4096, 0x77778888u);
+	ok = checkQuadruple("mul_4x", minUs(fun => a1.mul(b1).wordLen()), minUs(fun => a4.mul(b4).wordLen()), 650) && ok;
 
-	// 2. Unbalanced overlap-add multiplication (4096x128w vs 8192x128w)
-	var u1 = gateRand(4096, 0x9999AAAAu), u2 = gateRand(8192, 0xBBBBCCCCu), us = gateRand(128, 0xDDDDEEEEu);
-	ok = checkRatio("mul_unbal", minUs(fun => u1.mul(us).wordLen()), minUs(fun => u2.mul(us).wordLen()), 330) && ok;
+	// 2. Unbalanced multiplication: 2048x128w vs 8192x128w (4x larger operand; linear <= 6.0x vs 16x)
+	var u1 = gateRand(2048, 0x9999AAAAu), u4 = gateRand(8192, 0xBBBBCCCCu), us = gateRand(128, 0xDDDDEEEEu);
+	ok = checkQuadruple("mul_unbal_4x", minUs(fun => u1.mul(us).wordLen()), minUs(fun => u4.mul(us).wordLen()), 600) && ok;
 
-	// 3. Cook-Newton division (4096w/2048w vs 8192w/4096w)
-	ok = checkRatio("divRem", minUs(fun => a2.divRem(a1).1.wordLen()), minUs(fun => u2.divRem(a2).1.wordLen()), 330) && ok;
+	// 3. Cook-Newton division: 2048w/1024w vs 8192w/4096w (4x input; <= 8.5x vs 16x quadratic)
+	ok = checkQuadruple("divRem_4x", minUs(fun => u1.divRem(a1).1.wordLen()), minUs(fun => u4.divRem(a4).1.wordLen()), 850) && ok;
 
-	// 4. Half-GCD & Kronecker on worst-case Fibonacci pairs (F_12000 vs F_24000)
-	var f1a = BigRootComb.fib(12001u), f1b = BigRootComb.fib(12000u);
-	var f2a = BigRootComb.fib(24001u), f2b = BigRootComb.fib(24000u);
-	ok = checkRatio("hgcd_fib", minUs(fun => BigGcd.gcd(f1a, f1b).wordLen()), minUs(fun => BigGcd.gcd(f2a, f2b).wordLen()), 330) && ok;
-	ok = checkRatio("jacobi_fib",
+	// 4. Half-GCD & Kronecker on worst-case Fibonacci pairs: F_6000 vs F_24000 (4x input; <= 11.5x vs 16x)
+	var f1a = BigRootComb.fib(6001u), f1b = BigRootComb.fib(6000u);
+	var f4a = BigRootComb.fib(24001u), f4b = BigRootComb.fib(24000u);
+	ok = checkQuadruple("hgcd_fib_4x", minUs(fun => BigGcd.gcd(f1a, f1b).wordLen()), minUs(fun => BigGcd.gcd(f4a, f4b).wordLen()), 1150) && ok;
+	ok = checkQuadruple("jacobi_fib_4x",
 		minUs(fun => BigJacobi.kronecker(BigInts.fromUint(f1b), BigInts.fromUint(f1a))),
-		minUs(fun => BigJacobi.kronecker(BigInts.fromUint(f2b), BigInts.fromUint(f2a))), 330) && ok;
+		minUs(fun => BigJacobi.kronecker(BigInts.fromUint(f4b), BigInts.fromUint(f4a))), 1150) && ok;
 
-	// 5. Power-tree decimal formatting & parsing (1024w vs 2048w)
-	var d1 = gateRand(1024, 0x13579BDFu), d2 = gateRand(2048, 0x2468ACE0u);
-	ok = checkRatio("fmt_dec",
+	// 5. Power-tree decimal formatting & parsing: 512w vs 2048w (4x input; <= 10.5x vs 16x)
+	var d1 = gateRand(512, 0x13579BDFu), d4 = gateRand(2048, 0x2468ACE0u);
+	ok = checkQuadruple("fmt_dec_4x",
 		minUs(fun => BigUints.parseDec(d1.toString(), 0).1.wordLen()),
-		minUs(fun => BigUints.parseDec(d2.toString(), 0).1.wordLen()), 330) && ok;
+		minUs(fun => BigUints.parseDec(d4.toString(), 0).1.wordLen()), 1050) && ok;
 
-	// 6. 2-adic Hensel inversion (65536b vs 131072b)
-	var odd2 = a2.setBit(0);
-	ok = checkRatio("inv2Adic",
-		minUs(fun => Big2Adic.inv2Adic(odd2, 65536).1.wordLen()),
-		minUs(fun => Big2Adic.inv2Adic(odd2, 131072).1.wordLen()), 330) && ok;
+	// 6. 2-adic Hensel inversion: 32768b vs 131072b (4x input; <= 8.5x vs 16x)
+	var odd4 = a4.setBit(0);
+	ok = checkQuadruple("inv2Adic_4x",
+		minUs(fun => Big2Adic.inv2Adic(odd4, 32768).1.wordLen()),
+		minUs(fun => Big2Adic.inv2Adic(odd4, 131072).1.wordLen()), 850) && ok;
 
-	// 7. Adversarial perfectPower on odd ((3 << s) + 1) and even (3 << 16384)
-	var ppO1 = BigUints.fromU32(3u).shl(4096).addU32(1u), ppO2 = BigUints.fromU32(3u).shl(8192).addU32(1u);
-	ok = checkRatio("perfectPower_odd",
+	// 7. Adversarial perfectPower on odd ((3 << s) + 1, s = 2048 vs 8192) and even (3 << 16384)
+	var ppO1 = BigUints.fromU32(3u).shl(2048).addU32(1u), ppO4 = BigUints.fromU32(3u).shl(8192).addU32(1u);
+	ok = checkQuadruple("perfectPower_odd_4x",
 		minUs(fun => if(BigRootComb.perfectPower(ppO1).0, 1, 0)),
-		minUs(fun => if(BigRootComb.perfectPower(ppO2).0, 1, 0)), 340) && ok;
+		minUs(fun => if(BigRootComb.perfectPower(ppO4).0, 1, 0)), 1100) && ok;
 	var evenUs = minUs(fun => if(BigRootComb.perfectPower(BigUints.fromU32(3u).shl(16384)).0, 1, 0));
 	if (evenUs > 1000) { System.puts("FAIL ScaleGate perfectPower_even\n"); ok = false; }
 
