@@ -51,11 +51,11 @@ type BigInt(isNeg: bool, mag: BigUint) #unboxed {
 	// Arithmetic shifts: shl(s) = this * 2^s; shr(s) = floor(this / 2^s), matching Virgil signed >>.
 	def shl(s: int) -> BigInt { return if(s < 0, shrMag(u32.view(0 - s)), shlMag(u32.!(s))); }
 	def shr(s: int) -> BigInt { return if(s < 0, shlMag(u32.view(0 - s)), shrMag(u32.!(s))); }
-	private def shlMag(s: u32) -> BigInt {
+	def shlMag(s: u32) -> BigInt {
 		if (s == 0 || mag.isZero()) return BigInts.of(isNeg, mag);
 		return BigInts.of(isNeg, BigUints.shlMag(mag.limbs, mag.wordLen(), s));
 	}
-	private def shrMag(s: u32) -> BigInt {
+	def shrMag(s: u32) -> BigInt {
 		if (mag.isZero()) return BigInts.ZERO;
 		if (s == 0) return BigInts.of(isNeg, mag);
 		if (!isNeg) return BigInt(false, BigUints.shrMag(mag.limbs, mag.wordLen(), s));
