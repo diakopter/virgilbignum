@@ -1,0 +1,8 @@
+# path: lab/2026-11-30/audit-excellence/probe/p02_fmt_overflow.out
+# baseline: dadf6d88d74202714fe6404e88ece82742c0440e
+!LengthCheckException
+	in BigFmt.toRadix() [/home/user1/mega/virgilbignum/lib/math/BigFmt.v3 @ 69:42]
+	in BigFmt.toDec() [/home/user1/mega/virgilbignum/lib/math/BigFmt.v3 @ 79:57]
+	in BigUint.toString() [/home/user1/mega/virgilbignum/lib/math/BigUint.v3 @ 122:55]
+	in main() [/home/user1/mega/virgilbignum/lab/2026-11-30/audit-excellence/probe/p02_fmt_overflow.v3 @ 5:50]
+
