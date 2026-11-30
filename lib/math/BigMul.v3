@@ -133,7 +133,7 @@ component BigMul {
 		var n = if(wa > wb, wa, wb), mn = if(wa < wb, wa, wb);
 		if (n <= 12 || mn == 1) { var out = Array<u32>.new(wa + wb); schoolInto(a, wa, b, wb, out); return out; }
 		if (wa + wb > (1 << 21)) return BigFft.mulRange(a, wa, b, wb);
-		if (mn >= 96) return BigNtt.mulRange(a, wa, b, wb);
+		if (mn >= 512) return BigNtt.mulRange(a, wa, b, wb);
 		if (wa >= wb * 2) return mulSliced(a, wa, b, wb);
 		if (wb >= wa * 2) return mulSliced(b, wb, a, wa);
 		if (n >= 36) return toom3(a, wa, b, wb, false);
@@ -145,7 +145,7 @@ component BigMul {
 		if (wa == 0) return BigUints.NO_LIMBS;
 		if (wa <= 12) { var out = Array<u32>.new(wa << 1); schoolInto(a, wa, a, wa, out); return out; }
 		if (wa > (1 << 20)) return BigFft.sqRange(a, wa);
-		if (wa >= 96) return BigNtt.sqRange(a, wa);
+		if (wa >= 512) return BigNtt.sqRange(a, wa);
 		if (wa >= 36) return toom3(a, wa, a, wa, true);
 		var out = Array<u32>.new((wa << 1) + 1), scr = Array<u32>.new(wa * 6 + 32);
 		karaInto(a, wa, a, wa, 12, out, scr);
@@ -167,7 +167,7 @@ component BigMul {
 			}
 			return r;
 		}
-		if (kWords < 128) {
+		if (kWords < 512) {
 			var beta = (kWords * 11) >> 4, rem = kWords - beta, r = Array<u32>.new(kWords);
 			var la0 = if(la < beta, la, beta), lb0 = if(lb < beta, lb, beta);
 			addAtClamped(r, mulRange(a, la0, b, lb0), 0, kWords);

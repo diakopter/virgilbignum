@@ -1,0 +1,14 @@
+# path: lab/2026-11-30/audit-excellence/probe/p08_crossover.out
+# baseline: e4a9abf
+w=64 toom10_us=118 ntt10_us=498
+w=96 toom10_us=204 ntt10_us=1172
+w=128 toom10_us=529 ntt10_us=1240
+w=192 toom10_us=806 ntt10_us=2638
+w=256 toom10_us=1268 ntt10_us=2819
+w=384 toom10_us=11547 ntt10_us=5747
+w=512 toom10_us=15026 ntt10_us=5982
+w=768 toom10_us=20755 ntt10_us=12124
+fib_6000: gcd_us=1115 jac_us=1043
+fib_12000: gcd_us=3906 jac_us=4419
+fib_24000: gcd_us=17846 jac_us=19541
+fib_48000: gcd_us=65476 jac_us=72837
