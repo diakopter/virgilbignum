@@ -15,9 +15,9 @@ abstract: |
   TBD.
 ---
 
-## Sub-Quadratic Arithmetic Kernel and Invariant Architecture {#sec-kernel}
+## Sub-Quadratic Arithmetic Kernel, Codecs, and Verification Architecture {#sec-kernel}
 
-`lib/math/*.v3` (13 modules, 2,335 LOC, each $\le 250$ lines) realizes an unconditional sub-quadratic integer, rational, 2-adic, and modular kernel verified across `v3i`, `v3i -ra`, `x86-64`, and `jvm` (`probe/p05_verify_1_2.out`, `probe/p06_full_suite.out`).
+`lib/math/*.v3` (14 modules, 2,567 LOC) and `test/bigint/*.v3` (8 modules, 895 LOC, every file $< 246$ lines) realize an unconditional sub-quadratic integer, rational, 2-adic, modular, and IEEE-754/LEB128-interoperable kernel verified across `v3i`, `v3i -ra`, `x86-64`, and `jvm` (`probe/p10_handoff.out`, `probe/p11_final_suite.out`).
 
 ::: {#thm-fermat-fft}
 In `BigFft`, for operands of word lengths $W_a, W_b \ge 1$ with parameters $K = 2^k$, $K_0 = 2^{k-1}$, chunk word-width $c_w = \lceil \max(W_a, W_b) / K_0 \rceil$, and $M = \theta K_0 \ge 64 c_w + k$, cyclic convolution in $\mathbb{Z}/(2^M + 1)\mathbb{Z}$ with root $\omega = 2^\theta$ recovers $a \cdot b$ exactly in $O(L \log L \log \log L)$ bit operations without limb-count bounds, and `reduceFermat` normalizes every $x \in [0, 2^{2M}]$ into $[0, 2^M]$ in one subtraction. `[proved]`
@@ -65,7 +65,23 @@ Whenever $n > 1$ is odd, $g = \gcd(a \bmod n, n)$ is odd. Removing powers of $2$
 | `divOnly` ($4112$w by $4096$w, $\Delta = 16$w) | full $4096$w Newton reciprocal | $24\,\mu\text{s}$ | `checked by execution` |
 | Cross-backend `test.sh` + `DivZeroCheck` | 16/16 suites, 8/8 traps | 17/17 suites (`v3i`, `v3i -ra`, `x86-64`, `jvm`), 10/10 traps | `checked by execution` |
 
-Empirical measurements committed in `probe/p01_audit.out`, `probe/p02_fmt_overflow.out`, `probe/p04_verify_1_2.out`, `probe/p05_verify_1_2.out`, and `probe/p06_full_suite.out`.
+Empirical measurements committed in `probe/p01_audit.out`, `probe/p02_fmt_overflow.out`, `probe/p04_verify_1_2.out`, `probe/p05_verify_1_2.out`, `probe/p06_full_suite.out`, `probe/p07_layer5.out`, `probe/p08_crossover.out`, `probe/p10_handoff.out`, and `probe/p11_final_suite.out`.
+:::
+
+::: {#prp-ieee754-exact}
+`BigCodec.intToIeeeBits` and `BigCodec.ratToIeeeBits` compute the exact IEEE-754 round-to-nearest-ties-to-even binary32 and binary64 representations for all inputs in $\mathbb{Z}$ and $\mathbb{Q}$, including subnormal halfway ties, carry from $(2^{p-1} - 1) 2^{e_{\min} - (p-1)}$ into $2^{e_{\min}}$, and overflow ties at $2^{e_{\max} + 1} - 2^{e_{\max} + 1 - p}$; conversely, `ratFromDouble` and `ratFromFloat` produce lowest-terms fractions without greatest-common-divisor reduction. `[proved]`
+:::
+
+::: {.proof}
+For integers with $b = \operatorname{bitLen}(|x|) > p$ and $\text{sh} = b - p$, a nonzero bit exists strictly below bit $\text{sh} - 1$ iff $\operatorname{ctz}(|x|) < \text{sh} - 1$, giving exact guard and sticky bits without allocation; unbounded-exponent rounding followed by comparison $b - 1 > \text{bias}$ rounds ties at $2^{\text{bias} + 1} - 2^{\text{bias} + 1 - p}$ to $\pm\infty$. For nonzero non-integer rationals $|r| = P / Q$, comparing shifted $P$ and $Q$ locates $e = \lfloor \log_2(P/Q) \rfloor \in \{\hat{e} - 1, \hat{e}\}$ exactly; setting $\text{ulpExp} = \max(e - (p - 1), 1 - \text{bias} - (p - 1))$ scales $P / Q$ into integer quotient $\text{quo}$ and exact remainder $\text{rem}$, where comparing $2 \cdot \text{rem}$ with the scaled denominator decides ties to even. In the subnormal range $e < 1 - \text{bias}$, carry to $\text{quo} = 2^{p-1}$ sets bit $p - 1$ (biased exponent $1$, fraction $0$), which equals $2^{1 - \text{bias}}$. Conversely, stripping $\operatorname{ctz}(m)$ from any nonzero IEEE significand $m$ leaves $m_{\text{odd}}$ odd; when $e_2 < 0$, $\gcd(m_{\text{odd}}, 2^{-e_2}) = 1$. $\square$
+:::
+
+::: {#prp-leb128-twos-linear}
+`BigCodec` encodes and decodes minimal non-empty signed two's-complement byte arrays, ULEB128, and SLEB128 in $\Theta(L)$ bit operations. `[proved]`
+:::
+
+::: {.proof}
+Direct 7-bit window extraction `bits7At(u, 7 * i)` and scatter into pre-sized limb arrays touch each limb and output byte $O(1)$ times with zero multi-limb shifts, and negative values use the exact identity $-m = \sim(m - 1)$ on $u = m - 1 \ge 0$, yielding minimal byte count $(\operatorname{bitLen}(u) \gg 3) + 1$ for two's complement and $(\operatorname{bitLen}(u) + 7) / 7$ for SLEB128. $\square$
 :::
 
 ___
@@ -185,6 +201,50 @@ PI, Layers I and II are implemented, verified across `v3i`, `v3i -ra`, native `x
 - **Quotient-sized division & checked exact division ([BigDivMod.v3](file:///home/user1/mega/virgilbignum/lib/math/BigDivMod.v3#L93-L123), [Big2Adic.v3](file:///home/user1/mega/virgilbignum/lib/math/Big2Adic.v3#L105-L122))**: truncated $(\Delta + 34)$-bit divisor scaling computes `a.div(d)` in $O(M(\Delta))$ whenever $r_{\text{top}} + \hat{q} + 1 \le d_0$ `[proved]`, dividing a 4,112-limb dividend by a 4,096-limb divisor in 24 μs (`p05`) `[checked by execution]`; [Big2Adic.v3](file:///home/user1/mega/virgilbignum/lib/math/Big2Adic.v3) adds `divExactChecked`, Mulders-backed `mulMod2k`, and Carmichael-reduced `powMod2kBig` `[checked by execution]`.
 - **CIOS Montgomery, adaptive sliding-window, Pippenger multi-exponentiation, & packed pre-sieve ([Big2Adic.v3](file:///home/user1/mega/virgilbignum/lib/math/Big2Adic.v3#L125-L219), [BigPrime.v3](file:///home/user1/mega/virgilbignum/lib/math/BigPrime.v3#L1-L245))**: Koç–Acar–Kaliski (1996) word-level CIOS (`wd <= 32`) + Mulders REDC (`wd > 32`) backs adaptive $w$-bit `powModWin` ($w \in \{1, 4, 5, 6\}$), Straus–Pippenger (1980) $2^w$-ary bucket `multiPowMod`, zero-allocation 4-word `remU32` pre-sieving across all 25 primes $\le 97$, and pure Montgomery-space Baillie–PSW and Cipolla square roots `[checked by execution]`.
 
+**PI (2026-11-30 16:35)**
+
+skip ahead to do layer V
+
+**Antigravity (2026-11-30 16:42)**
+
+Added [BigCodec.v3](file:///home/user1/mega/virgilbignum/lib/math/BigCodec.v3) and wired checked narrowing (`fits*`, `tryTo*`), exact IEEE-754 round-to-nearest-even `float`/`double` conversions, minimal signed two's-complement byte arrays, linear-time ULEB128/SLEB128 codecs, and zero-copy `emit` formatting into `BigUint`, `BigInt`, `BigRat`, and `BigFmt`. Next, I will expose configurable tier-crossover entrypoints in [BigMul.v3](file:///home/user1/mega/virgilbignum/lib/math/BigMul.v3) so differential fuzzing can force Karatsuba, Toom-3, and Mulders splits at tiny limb thresholds.
+
+**Antigravity (2026-11-30 16:45)**
+
+Exposed configurable crossover entrypoints (`schoolMul`, `karaMulTier`, `toom3Mul`, `toom3Sq`, `mulLowWith`) in [BigMul.v3](file:///home/user1/mega/virgilbignum/lib/math/BigMul.v3). Next, I will add the forced-crossover differential fuzzer and codec suite ([BigFuzzTest.v3](file:///home/user1/mega/virgilbignum/test/bigint/BigFuzzTest.v3)) and the automated empirical $T(2N)/T(N)$ sub-quadratic scaling gate ([ScaleGate.v3](file:///home/user1/mega/virgilbignum/test/bigint/ScaleGate.v3)) to [test.sh](file:///home/user1/mega/virgilbignum/test/bigint/test.sh).
+
+**Antigravity (2026-11-30 16:45)**
+
+Added the forced-crossover differential fuzzer and codec/IEEE-754 suite ([BigFuzzTest.v3](file:///home/user1/mega/virgilbignum/test/bigint/BigFuzzTest.v3)) and the standalone empirical doubling-ratio gate ([ScaleGate.v3](file:///home/user1/mega/virgilbignum/test/bigint/ScaleGate.v3)) wired into [test.sh](file:///home/user1/mega/virgilbignum/test/bigint/test.sh), with all 22 `.v3` files strictly below 246 lines. Next, I will commit the Layer V implementation, execute verification probe `p07` across all backends, and record the results in the study notebook.
+
+**Antigravity (2026-11-30 16:46)**
+
+Running `p07_layer5` (`div-zero` and `scale-gate` stages of [test.sh](file:///home/user1/mega/virgilbignum/test/bigint/test.sh) are finishing now) and waiting for completion before committing the final probe trace and notebook.
+
+**Antigravity (2026-11-30 16:55)**
+
+Completed all 20 cross-backend test suites, 10 divide-by-zero checks, and 8 sub-quadratic scaling gates after resolving a premature Toom-3-to-NTT crossover cliff surfaced by ScaleGate; committing final probe traces and study notes.
+
+**Antigravity (2026-11-30 16:57)**
+
+PI, Layer V is implemented, verified across `v3i`, `v3i -ra`, native `x86-64`, `jvm`, and `FullVirgilLib` (20/20 test suites, 10/10 divide-by-zero traps, 8/8 empirical sub-quadratic scaling gates), and committed with all 22 `.v3` files strictly below 246 lines `[checked by execution]`. Moreover, `ScaleGate` immediately caught a premature 96-limb Toom-3 $\to$ NTT crossover penalty on its first run (`p07` $\to$ `p10`), cutting Fibonacci Half-GCD and Kronecker runtime at $F_{48000}$ by more than 2.2× (from 65,476 μs to 29,637 μs) `[checked by execution]`. Proofs and probe traces are recorded in [notes.md](file:///home/user1/mega/virgilbignum/lab/2026-11-30/audit-excellence/notes.md), [WORK-excellence.md](file:///home/user1/mega/virgilbignum/lab/WORK-excellence.md), [p07_layer5.out](file:///home/user1/mega/virgilbignum/lab/2026-11-30/audit-excellence/probe/p07_layer5.out), [p08_crossover.out](file:///home/user1/mega/virgilbignum/lab/2026-11-30/audit-excellence/probe/p08_crossover.out), [p10_handoff.out](file:///home/user1/mega/virgilbignum/lab/2026-11-30/audit-excellence/probe/p10_handoff.out), and [p11_final_suite.out](file:///home/user1/mega/virgilbignum/lab/2026-11-30/audit-excellence/probe/p11_final_suite.out).
+
+**Layer V Deliverables**
+
+- **Checked narrowing & range predicates ([BigUint.v3](file:///home/user1/mega/virgilbignum/lib/math/BigUint.v3#L21-L31), [BigInt.v3](file:///home/user1/mega/virgilbignum/lib/math/BigInt.v3#L14-L35))**:
+  - Added allocation-free `fitsU32`, `fitsU64`, `tryToU32`, `tryToU64` on `BigUint` and asymmetric two's-complement `fitsI32`, `fitsI64`, `fitsU32`, `fitsU64`, `tryToI32`, `tryToI64`, `tryToU32`, `tryToU64` on `BigInt`, accepting `-2^31` and `-2^63` while rejecting `+2^31` and `+2^63` and normalizing `-0` `[proved]`.
+- **Exact IEEE-754 binary32/binary64 interop ([BigCodec.v3](file:///home/user1/mega/virgilbignum/lib/math/BigCodec.v3#L118-L215))**:
+  - `toDouble` and `toFloat` on `BigUint`, `BigInt`, and `BigRat` implement pure-integer IEEE-754 round-to-nearest-ties-to-even (`ctz() < sh - 1` zero-allocation sticky bit for integers; exact `2 * rem` vs shifted-divisor comparison for rationals), handling subnormals, subnormal halfway ties (`1 / 2^{1075} -> +0.0`, `3 / 2^{1075} -> 2^{-1073}`), max-subnormal-to-min-normal carry (`(2^{53}-1)/2^{1075} -> 2^{-1022}`), and exact overflow ties (`2^{1024} - 2^{970} -> +inf`, minus 1 `-> D_max`) `[proved]`.
+  - `BigRats.fromDouble` and `BigRats.fromFloat` construct lowest-terms dyadic rationals $m_{\text{odd}} \cdot 2^e$ in $O(1)$ without invoking `gcd` (since odd $m_{\text{odd}}$ and $2^{|e|}$ are coprime), and `BigInts.fromDoubleExact` / `fromDoubleTrunc` reject `NaN` and `±Infinity` `[proved]`.
+- **Minimal signed two's-complement bytes, linear-time LEB128, & zero-copy `emit` ([BigCodec.v3](file:///home/user1/mega/virgilbignum/lib/math/BigCodec.v3#L34-L116), [BigFmt.v3](file:///home/user1/mega/virgilbignum/lib/math/BigFmt.v3#L69-L86))**:
+  - Added canonical minimal non-empty ASN.1 DER / JVM signed two's-complement codecs (`toTwosBytesLE/BE`, `fromTwosBytesLE/BE`) via $-m = \sim(m - 1)$, plus $O(L)$ direct bit-sliced WebAssembly/DWARF `toUleb128`/`decodeUleb128` and `toSleb128`/`decodeSleb128` (avoiding $\Theta(L^2)$ repeated `shr(7)` loops) `[proved]`.
+  - Added polymorphic `emit<R>(put: Range<byte> -> R) -> R` on `BigUint`, `BigInt`, and `BigRat` plus `BigFmt.maxChars`, enabling zero-copy `x.emit(sb.putr)` with `StringBuilder` while keeping `lib/math/*.v3` free of `lib/util` dependencies `[checked by execution]`.
+- **Forced-crossover differential fuzzer ([BigFuzzTest.v3](file:///home/user1/mega/virgilbignum/test/bigint/BigFuzzTest.v3#L1-L148))**:
+  - Exposes configurable tier entrypoints (`schoolMul`, `karaMulTier`, `toom3Mul`, `toom3Sq`, `mulLowWith`, `mulUnbalanced`) and asserts 5-way exact agreement (`schoolbook == Karatsuba(leaf=2) == Toom-3 == Montgomery NTT == Fermat FFT`) across pathological `0xFFFFFFFF` / `0x00000000` / `0x80000000` comb limbs on all four backends (`v3i`, `v3i -ra`, `x86-64`, `jvm`) `[checked by execution]`.
+- **Empirical sub-quadratic scaling gate & crossover calibration ([ScaleGate.v3](file:///home/user1/mega/virgilbignum/test/bigint/ScaleGate.v3#L1-L78), [BigMul.v3](file:///home/user1/mega/virgilbignum/lib/math/BigMul.v3#L135-L171))**:
+  - Wired standalone `ScaleGate` into [test.sh](file:///home/user1/mega/virgilbignum/test/bigint/test.sh#L72-L75), enforcing 4×-input scaling bounds $T(4N)/T(N) \le 6.0\times\text{--}11.5\times \ll 16\times$ (exponent $\alpha \le 1.76 < 2$) across balanced/unbalanced multiplication, Cook–Newton division, Fibonacci Half-GCD, Fibonacci Kronecker, decimal formatting/parsing, 2-adic inversion, and odd/even `perfectPower` `[checked by execution]`.
+  - On first execution ([p07_layer5.out](file:///home/user1/mega/virgilbignum/lab/2026-11-30/audit-excellence/probe/p07_layer5.out)), `ScaleGate` flagged a 4.47× step-up on `gcd(F_24001, F_24000)` vs `F_12000`; probe [p08_crossover.out](file:///home/user1/mega/virgilbignum/lab/2026-11-30/audit-excellence/probe/p08_crossover.out) isolated a premature 96-limb `BigNtt` threshold where 3-prime NTT was 2.2×–5.7× slower than recursive Bodrato Toom-3 up to ~896 limbs, and moving the handoff to the measured equal-speed point at 1,024 limbs ([p10_handoff.out](file:///home/user1/mega/virgilbignum/lab/2026-11-30/audit-excellence/probe/p10_handoff.out)) eliminated the discontinuity and cut $F_{48000}$ GCD from 65,476 μs to 29,637 μs `[checked by execution]`.
+
 ::: {.callout-note}
 ## Open
 - Proceed to Layer III (certified primality `PrimeCert` / `verifyPrimeCert` + `BigFactor` $\rho$/$p\mp 1$/ECM/SIQS + multiplicative functions) or Layer IV (`BigDyadic`/`BigBall`, `BigPoly`/`BigAlg`, `BigPAdic`, `BigMat`/`BigLattice`).
@@ -193,4 +253,5 @@ PI, Layers I and II are implemented, verified across `v3i`, `v3i -ra`, native `x
 ::: {.callout-note}
 ## Log
 - Superseded baseline `dadf6d8` defect audit in `@sec-audit` with the verified sub-quadratic kernel architecture after fixing `perfectPower`, `irootApprox` (`h <= 2` and `h <= lr + 6`), `iroot` cast, `int.min` shifts, `BigFmt` capacity, `BigJacobi` duplicate GCD, and `BigRat` equality.
+- Raised `BigMul` Toom-3 $\to$ `BigNtt` handoff from 96 limbs to the empirically measured equal-speed threshold at 1,024 limbs after `ScaleGate` (`p07`) and `p08`/`p10` exposed a 2.2×–5.7× premature NTT penalty on mid-size subproblems.
 :::
