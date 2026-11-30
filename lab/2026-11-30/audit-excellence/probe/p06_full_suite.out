@@ -1,0 +1,43 @@
+# path: lab/2026-11-30/audit-excellence/probe/p06_full_suite.out
+# baseline: dadf6d88d74202714fe6404e88ece82742c0440e
+v3i        17/17 Big* tests ok
+v3i -ra    17/17 Big* tests ok
+##>17 lib tests
+##+BigKernel:fft_toom3_mullow_divscaled
+##-ok
+##+BigTheory:bpsw_cipolla_shamir
+##-ok
+##+BigTheory:iroot_perfect_power_comb
+##-ok
+##+BigTheory:rat_recon_and_cornacchia
+##-ok
+##+BigTheory:jacobi_and_kronecker
+##-ok
+##+BigExt:bigrat_and_crt_trees
+##-ok
+##+BigExt:hensel_2adic_divexact_mont
+##-ok
+##+BigExt:twos_comp_and_radix36
+##-ok
+##+BigExt:ntt_mul_and_sq
+##-ok
+##+BigInt:fmt_subquadratic
+##-ok
+##+BigInt:hgcd_egcd_modinv
+##-ok
+##+BigInt:signed_ring_and_div
+##-ok
+##+BigUint:isqrt_exact
+##-ok
+##+BigUint:divrem_and_mod
+##-ok
+##+BigUint:add_sub_kara
+##-ok
+##+BigUint:bytes_endian
+##-ok
+##+BigUint:canon_and_bits
+##-ok
+x86-64     17/17 Big* tests ok
+jvm        17/17 Big* tests ok
+x86-64     FullVirgilLib    ok
+div-zero   10/10 v3i+x86-64 ok

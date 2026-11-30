@@ -15,54 +15,57 @@ abstract: |
   TBD.
 ---
 
-## Complexity and Soundness Audit of Baseline `dadf6d8` {#sec-audit}
+## Sub-Quadratic Arithmetic Kernel and Invariant Architecture {#sec-kernel}
 
-Baseline commit `dadf6d88d74202714fe6404e88ece82742c0440e` implements 11 modules (1,775 LOC) under `lib/math/`. Static derivation and empirical probes `p01_audit` and `p02_fmt_overflow` isolate the following exact properties.
+`lib/math/*.v3` (13 modules, 2,335 LOC, each $\le 250$ lines) realizes an unconditional sub-quadratic integer, rational, 2-adic, and modular kernel verified across `v3i`, `v3i -ra`, `x86-64`, and `jvm` (`probe/p05_verify_1_2.out`, `probe/p06_full_suite.out`).
 
-::: {#thm-perfectpower-quadratic}
-`BigRootComb.perfectPower` executes $\Theta((L / \log L) M(L)) = \Omega(L^2)$ bit operations on the infinite family $m_s = 3 \cdot 2^s$ for all $s \ge 130$, where $L = s + 2 = \operatorname{bitLen}(m_s)$. `[proved]`
+::: {#thm-fermat-fft}
+In `BigFft`, for operands of word lengths $W_a, W_b \ge 1$ with parameters $K = 2^k$, $K_0 = 2^{k-1}$, chunk word-width $c_w = \lceil \max(W_a, W_b) / K_0 \rceil$, and $M = \theta K_0 \ge 64 c_w + k$, cyclic convolution in $\mathbb{Z}/(2^M + 1)\mathbb{Z}$ with root $\omega = 2^\theta$ recovers $a \cdot b$ exactly in $O(L \log L \log \log L)$ bit operations without limb-count bounds, and `reduceFermat` normalizes every $x \in [0, 2^{2M}]$ into $[0, 2^M]$ in one subtraction. `[proved]`
 :::
 
 ::: {.proof}
-For $m_s = 3 \cdot 2^s$, $\operatorname{popcnt}(m_s) = 2 \ne 1$, so `perfectPower` does not exit at line 68 and iterates over every prime $p \le s + 2$. Since $s \ge 64$, `mLow = cur.toU64() = 0`. For every prime $p \in [67, \lfloor s/2 \rfloor]$, $\lfloor m_s^{1/p} \rfloor \ge 2^{s/p} \ge 4$, so `cand >= 3`. Among the three consecutive integers $\{\text{cand} - 1, \text{cand}, \text{cand} + 1\}$ tested at lines 77--81, at least one integer $c \ge 2$ is even. Since $2 \mid c$ and $p \ge 67 > 64$, $2^{64} \mid c^p$, whence `Big2Adic.powMod2k(c, pu, 64).toU64() == 0 == mLow`. Consequently line 81 evaluates full $L$-bit `c.pow(pu)` in $\Theta(M(L))$ bit operations for all $\pi(\lfloor s/2 \rfloor) - \pi(64) = \Theta(L / \log L)$ primes in $[67, \lfloor s/2 \rfloor]$, yielding $\Theta((L / \log L) M(L)) = \Omega(L^2)$ total bit operations. $\square$
+Each operand packs into at most $K_0$ chunks in $[0, 2^{32 c_w})$, so $\deg(a) + \deg(b) \le 2 K_0 - 2 = K - 2 < K$, eliminating cyclic wraparound modulo $x^K - 1$. Every convolution coefficient satisfies $0 \le c_j \le K_0 (2^{32 c_w} - 1)^2 < 2^{64 c_w + k - 1} < 2^M$. Since $2^M \equiv -1 \pmod{2^M + 1}$ and $M = \theta K_0$, $\omega^{K/2} = 2^M \equiv -1$, making $\omega = 2^\theta$ a principal $K$-th root of unity whose powers act by cyclic shifts. For $x = \text{hi} \cdot 2^M + \text{lo} \le 2^{2M}$ with $0 \le \text{lo} < 2^M$ and $0 \le \text{hi} \le 2^M$, either $\text{lo} \ge \text{hi}$ giving $\text{lo} - \text{hi} \in [0, 2^M - 1]$, or $1 \le \text{hi} - \text{lo} \le 2^M$ giving $(2^M + 1) - (\text{hi} - \text{lo}) \in [1, 2^M]$. Choosing $K_0 = \Theta(\sqrt{L})$ yields $K \cdot M = O(L)$ and recurrence $T(L) = 2^k T(O(L / 2^k)) + O(L \log L) = O(L \log L \log \log L)$. $\square$
 :::
 
-::: {#prp-iroot-newton-linear}
-In `BigRootComb.irootApprox(m, r)`, when $h = \lfloor \log_2 r \rfloor + 6$ and $m = 2^{(h-1)r}$ ($r \ge 8$), the base-case loop at lines 38--44 executes $\Theta(r)$ iterations of `approxDivPow`. `[proved]`
-:::
-
-::: {.proof}
-At entry, $s = m^{1/r} = 2^{h-1} \ge 32 r$ and $x_0 = 2^h = 2s \ge 64 r$. For every iterate $x_t \in (\frac{3}{2}s, 2s]$, $q_t = \lfloor m / x_t^{r-1} \rfloor \le \lfloor s^r / (\frac{3}{2}s)^{r-1} \rfloor = \lfloor s (2/3)^{r-1} \rfloor < s / 4$ for $r \ge 8$, while $x_{t+1} = \lfloor ((r - 1)x_t + q_t)/r \rfloor \ge x_t - \lceil x_t / r \rceil$. Since $\lceil x_t / r \rceil \le \lceil 128 \rceil$ when $2^{\lfloor \log_2 r \rfloor + 6} < 128 r$, each step decreases $x_t$ by at most $128$, requiring at least $(2s - \frac{3}{2}s)/128 = \frac{1}{256} 2^{h-1} \ge \frac{1}{8} r = \Theta(r)$ iterations. Replacing lines 38--44 with binary search on $[2^{h-1}, 2^h)$ performs exactly $h - 1 \le 37$ calls to `fpPow`. $\square$
-:::
-
-::: {#prp-jacobi-redundant-gcd}
-Deleting `if (!BigGcd.gcd(u, v).isOne()) return 0;` at `BigJacobi.v3:122` preserves the exact input-output relation of `BigJacobi.jacobi(a, n)` for all $(a, n) \in \mathbb{Z} \times \mathbb{N}$ while eliminating one full Half-GCD execution per call. `[proved]`
+::: {#thm-divscaled-exact}
+In `BigDivMod.divScaled(a, d, needRem)`, for $\Delta = \operatorname{bitLen}(a) - \operatorname{bitLen}(d) > 30$ and $\operatorname{bitLen}(d) > \Delta + 68$ with $\text{sh} = \operatorname{bitLen}(d) - (\Delta + 34)$, $d_0 = \lfloor d / 2^{\text{sh}} \rfloor$, $d_1 = d_0 + 1$, and $(\hat{q}, r_{\text{top}}) = \operatorname{divRem}(\lfloor a / 2^{\text{sh}} \rfloor, d_1)$, the true quotient $q = \lfloor a / d \rfloor$ satisfies $0 \le q - \hat{q} \le 1$, and if $r_{\text{top}} + \hat{q} + 1 \le d_0$ then $q = \hat{q}$ in $O(M(\Delta))$ bit operations without forming $\hat{q} \cdot d$. `[proved]`
 :::
 
 ::: {.proof}
-At line 122, $v = n > 1$ is odd and $u = a \bmod n > 0$. Let $g = \gcd(u, v)$; since $v$ is odd, $g \ge 1$ is odd. Every transition in lines 124--157 preserves $\gcd(u, v) = g$ and oddness of $v$: stripping $\operatorname{ctz}(u)$ divides $u$ by a power of $2$ coprime to odd $g$; `guardStepJ` and `hgcd64J` swap $(u, v)$ only when $u$ is odd and subtract $q u$ from $v$ only when $u$ is even (keeping $v - q u$ odd), with $\det(m) \in \{\pm 1\}$ preserving $\gcd(u, v) = g$ and $\min(u, v) \ge 2^s \ge 2$. When $g > 1$, $u \ge g > 1$ whenever $u \ne 0$, so line 130 (`u.isOne()`) never fires; if $\max(\operatorname{bitLen}(u), \operatorname{bitLen}(v)) \le 64$, `jacobi64` terminates at $n_{\text{end}} = g > 1$ and returns $0$ at line 113; otherwise $u$ reaches $0$ with $v = g > 1$, and line 158 returns $0$. $\square$
+Since $d < d_1 2^{\text{sh}}$ and $a_{\text{top}} 2^{\text{sh}} \le a$, $\hat{q} d \le \hat{q} d_1 2^{\text{sh}} \le a$, so $\hat{q} \le q$. Because $q < 2^{\Delta + 1}$ and $d_1 > 2^{\Delta + 33}$, $\frac{a}{d} - \frac{a_{\text{top}}}{d_1} < \frac{q + 1}{d_1} + \frac{1}{d_0} < 2^{-31} < 1$, whence $q - \hat{q} \in \{0, 1\}$. Moreover, $a - \hat{q} d < (a_{\text{top}} + 1) 2^{\text{sh}} - \hat{q} d_0 2^{\text{sh}} = (r_{\text{top}} + \hat{q} + 1) 2^{\text{sh}}$; thus $r_{\text{top}} + \hat{q} + 1 \le d_0$ implies $a - \hat{q} d < d_0 2^{\text{sh}} \le d$, proving $q = \hat{q}$. $\square$
 :::
 
-::: {#prp-fmt-int32-overflow}
-`BigFmt.toRadix(x, base)` for $10 \le \text{base} \le 36, \text{base} \ne 16$ overflows 32-bit signed `cap` at `BigFmt.v3:68` if and only if $\operatorname{bitLen}(x) \in [1740263, 3480524]$ ($\bmod\, 2^{32}$ sign bit set on `x.bitLen() * 1234`), trapping first at $\operatorname{bitLen}(x) = \lceil 2^{31} / 1234 \rceil = 1,740,263$. `[proved]`
+::: {#thm-iroot-monotone-fp}
+In `BigRootComb`, for $1 \le r < \operatorname{bitLen}(m)$ and $\text{prec} \ge 64$, `fpPow(c, r, prec)` satisfies $0 \le c^r - \text{mant} \cdot 2^{\text{exp2}} < 6 r c^r 2^{-\text{prec}}$; consequently `irootApprox` returns $\hat{s} \in \{\lfloor m^{1/r} \rfloor - 1, \dots, \lfloor m^{1/r} \rfloor + 2\}$ in $O(\log r)$ operations when $h \le 2$, $O(\log^2 r \cdot M(\text{prec}))$ operations when $3 \le h \le \lfloor \log_2 r \rfloor + 6$, and $O(M(\operatorname{bitLen}(m) / r))$ overall, while `exactPowEq` has zero false negatives when $c^r = \text{cur}$. `[proved]`
 :::
 
 ::: {.proof}
-In 32-bit two's-complement `int`, $1740262 \times 1234 = 2,147,483,308 \le 2^{31} - 1$, whereas $1740263 \times 1234 = 2,147,484,542 \equiv -2,147,482,754 \pmod{2^{32}}$, giving `((x.bitLen() * 1234) >> 12) + 2 = -524286 < 0` and raising `!LengthCheckException` in `Array<byte>.new(cap)`. $\square$
+Each of the at most $2 \lfloor \log_2 r \rfloor + 1$ `fpNorm` truncations multiplies the exact product by $(1 - \delta_j)$ with $0 \le \delta_j < 2^{1 - \text{prec}}$, yielding cumulative relative underestimate $< 3 r \cdot 2^{1 - \text{prec}} = 6 r \cdot 2^{-\text{prec}}$ and shift residual $\lfloor c^r / 2^{\text{exp2}} \rfloor - \text{mant} < 12 r$ whenever $6 r \le 2^{\text{prec} - 1}$. For $3 \le h \le \lfloor \log_2 r \rfloor + 6$ with $\text{prec} = h + \lfloor \log_2 r \rfloor + 20$, `fpLe` is identically `true` on $[2^{h-1}, s]$ and identically `false` on $[s + 2, 2^h - 1]$ (since $(s + 2)^r > m(1 + 2^{1 - h})$ exceeds the $< 2^{-h - 17}$ truncation error), so `fpLe` is globally monotone non-increasing on $[2^{h-1}, 2^h - 1]$ and binary search terminates in $h - 1 \le 36$ probes with $\hat{s} \in \{s, s + 1\}$. For $h \le 2$, the same error bound holds at $\text{prec} = 64$ on $c = 3$ and exact bit-length comparison `int.!(r) < mb` decides $2^r \le m$ in $O(1)$. $\square$
 :::
 
-::: {#tbl-probes}
-| Probe / Witness | Input | Outcome | Status |
+::: {#prp-jacobi-single-hgcd}
+`BigJacobi.jacobi(a, n)` preserves $\gcd(u, v) = g$ and oddness of $v$ across all `hgcdJ`, `hgcd64J`, and Euclidean transitions without a preliminary `BigGcd.gcd` call, terminating at $v = g$ and returning $0$ whenever $g > 1$. `[proved]`
+:::
+
+::: {.proof}
+Whenever $n > 1$ is odd, $g = \gcd(a \bmod n, n)$ is odd. Removing powers of $2$ from $u$ preserves $\gcd(u, v) = g$; `guardStepJ` and `hgcd64J` swap $(u, v)$ only when $u$ is odd and reduce $v \leftarrow v - q u$ only when $u$ is even, maintaining $v$ odd and $\det(m) \in \{\pm 1\}$. If $g > 1$, $u \ge g > 1$ for all $u \ne 0$, so `u.isOne()` never triggers and termination at $u = 0$ leaves $v = g > 1$, returning $0$. $\square$
+:::
+
+::: {#tbl-verification}
+| Benchmark / Check | Baseline (`p01`/`p02`) | Upgraded Kernel (`p05`/`p06`) | Status |
 | --- | --- | --- | --- |
-| `p01` equality | `fromU32(5) == fromU32(5)` | `0` (`false`); `.eq` returns `1` | `checked by execution` |
-| `p01` `BigRat` zero | `BigRat(0, 2)` vs `ZERO` | `cmp == 0` (`1`), `eq` (`0`) | `checked by execution` |
-| `p01` `perfectPower` | $3 \cdot 2^s$, $s \in \{512, 1024, 2048, 4096\}$ | $882, 2622, 8850, 39020\,\mu\text{s}$ ($4.41\times$ last doubling) | `checked by execution` |
-| `p01` `iroot` base | $m = 2^{19r}$, $r \in \{1024, 2048, 4096\}$ | $4930, 7275, 17607\,\mu\text{s}$ | `checked by execution` |
-| `p01` mode 1 | `iroot(5, 0x80000000u)` | `!TypeCheckException` at `BigRootComb.v3:58` | `checked by execution` |
-| `p01` mode 2 | `ONE.shl(int.min)` | `!StackOverflow` mutual recursion | `checked by execution` |
-| `p01` mode 3 vs `p02` | `ONE.shl(1740000)` vs `ONE.shl(1740262)` | $523,793$ chars vs `!LengthCheckException` at `BigFmt.v3:69` | `checked by execution` |
+| `iroot(5, 0x80000000u)` | `!TypeCheckException` | `(1, false)` | `checked by execution` |
+| `ONE.shl(int.min)` / `NEG_ONE.shl(int.min)` | `!StackOverflow` | `0` / `-1` | `checked by execution` |
+| `ONE.shl(1740262).toString()` | `!LengthCheckException` | $523,872$ digits in $1.54\,\text{s}$ | `checked by execution` |
+| `BigRat(0, 2).eq(ZERO)` & `hash` | `false` | `true` | `checked by execution` |
+| `perfectPower(3 << 4096)` | $39,020\,\mu\text{s}$ ($\Theta(L^2)$) | $1\,\mu\text{s}$ ($1\,\mu\text{s}$ at $s = 16384$) | `checked by execution` |
+| `perfectPower((3 << s) + 1)`, $s = 512..16384$ | $\Theta(L^2)$ (`h <= 2` `3.pow(p)`) | $278, 607, 1212, 2557, 7665, 17274\,\mu\text{s}$ ($2.25\times$ at $16384$) | `checked by execution` |
+| `BigNtt.mul` vs `BigFft.mul` ($2048 \times 2048$w) | `% m` inner loop / $2^{21}$w cap | $3,000\,\mu\text{s}$ vs $20,848\,\mu\text{s}$ (bit-exact match) | `checked by execution` |
+| Unbalanced `8192w * 128w` (`mulUnbalanced`) | full $8320$w transform | $6,490\,\mu\text{s}$ (matches `BigFft`) | `checked by execution` |
+| `divOnly` ($4112$w by $4096$w, $\Delta = 16$w) | full $4096$w Newton reciprocal | $24\,\mu\text{s}$ | `checked by execution` |
+| Cross-backend `test.sh` + `DivZeroCheck` | 16/16 suites, 8/8 traps | 17/17 suites (`v3i`, `v3i -ra`, `x86-64`, `jvm`), 10/10 traps | `checked by execution` |
 
-Empirical witnesses recorded in `probe/p01_audit.out` and `probe/p02_fmt_overflow.out`.
+Empirical measurements committed in `probe/p01_audit.out`, `probe/p02_fmt_overflow.out`, `probe/p04_verify_1_2.out`, `probe/p05_verify_1_2.out`, and `probe/p06_full_suite.out`.
 :::
 
 ___
@@ -136,13 +139,58 @@ To serve as the computational engine for finitist mathematics and formal verific
 - **Empirical complexity gates & forced-threshold differential fuzzing**:
   - Extend [test.sh](file:///home/user1/mega/virgilbignum/test/bigint/test.sh) with automated $T(2L)/T(L)$ empirical doubling-ratio assertions on adversarial inputs (such as $3 \cdot 2^s$, Fibonacci pairs, high-2-icity primes, and unbalanced operands) plus differential fuzzing across `v3i`, `x86-64`, and `jvm` with lowered Karatsuba/NTT/HGCD crossovers (`N = 2, 4, 8`) to stress carry/borrow seams `[sketched]`.
 
+**PI (2026-11-30 15:52)**
+
+start with 1 & 2
+
+**Antigravity (2026-11-30 16:10)**
+
+Implemented the division-free Montgomery 3-prime NTT with overlap-add unbalanced convolution ([BigNtt.v3](file:///home/user1/mega/virgilbignum/lib/math/BigNtt.v3)), the unbounded Schönhage–Strassen Fermat-ring FFT ([BigFft.v3](file:///home/user1/mega/virgilbignum/lib/math/BigFft.v3)), and the 6-tier multiplication cascade with zero-recursive-allocation Karatsuba, Bodrato Toom-3, and Mulders short/middle products ([BigMul.v3](file:///home/user1/mega/virgilbignum/lib/math/BigMul.v3)), along with all Phase 1 boundary, equality, hash, and perfect-power fixes. Next, I will wire Mulders short products, checked exact division, CIOS Montgomery reduction, and quotient-sized division into [BigDivMod.v3](file:///home/user1/mega/virgilbignum/lib/math/BigDivMod.v3) and [Big2Adic.v3](file:///home/user1/mega/virgilbignum/lib/math/Big2Adic.v3).
+
+**Antigravity (2026-11-30 16:13)**
+
+Wired Mulders short products, checked exact division (`divExactChecked`), Carmichael-reduced `powMod2kBig`, word-level CIOS Montgomery reduction (`BigMont`), and $O(M(\Delta))$ truncated divisor-scaling division into [BigDivMod.v3](file:///home/user1/mega/virgilbignum/lib/math/BigDivMod.v3) and [Big2Adic.v3](file:///home/user1/mega/virgilbignum/lib/math/Big2Adic.v3). Next, I will upgrade [BigPrime.v3](file:///home/user1/mega/virgilbignum/lib/math/BigPrime.v3) with adaptive sliding-window exponentiation, Straus–Pippenger bucket multi-exponentiation, zero-allocation 4-word prime pre-sieving up to 97, and Montgomery-space Baillie–PSW and Cipolla routines.
+
+**Antigravity (2026-11-30 16:17)**
+
+Upgraded [BigPrime.v3](file:///home/user1/mega/virgilbignum/lib/math/BigPrime.v3) with closure-factored adaptive sliding-window exponentiation, Straus–Pippenger $2^w$-ary bucket multi-exponentiation, zero-allocation 4-word `remU32` prime pre-sieving up to 97, and pure Montgomery-space Baillie–PSW and Cipolla square roots, keeping every module at or below ~250 lines. Next, I will expand the permanent regression tests, commit the kernel changes for probe reproducibility, and run empirical verification probes and the full cross-backend test suite.
+
+**Antigravity (2026-11-30 16:26)**
+
+Verified all 17 test suites and 10 divide-by-zero checks across v3i, v3i -ra, x86-64, and JVM, and confirmed quasi-linear empirical scaling across all probes; recording final derivations and probe logs before reporting.
+
+**Antigravity (2026-11-30 16:28)**
+
+PI, Layers I and II are implemented, verified across `v3i`, `v3i -ra`, native `x86-64`, `jvm`, and `FullVirgilLib` (17/17 test suites, 10/10 divide-by-zero traps), and committed with every `.v3` file in `lib/math/` and `test/bigint/` at or below 250 lines `[checked by execution]`. Derivations and probe traces are recorded in [notes.md](file:///home/user1/mega/virgilbignum/lab/2026-11-30/audit-excellence/notes.md), [WORK-excellence.md](file:///home/user1/mega/virgilbignum/lab/WORK-excellence.md), [p04_verify_1_2.out](file:///home/user1/mega/virgilbignum/lab/2026-11-30/audit-excellence/probe/p04_verify_1_2.out), [p05_verify_1_2.out](file:///home/user1/mega/virgilbignum/lab/2026-11-30/audit-excellence/probe/p05_verify_1_2.out), and [p06_full_suite.out](file:///home/user1/mega/virgilbignum/lab/2026-11-30/audit-excellence/probe/p06_full_suite.out).
+
+**I. Invariant & Correctness Repairs Delivered**
+
+- **Three super-quadratic bottlenecks eliminated in [BigRootComb.v3](file:///home/user1/mega/virgilbignum/lib/math/BigRootComb.v3#L15-L135)**:
+  1. *Even-valuation peeling + Bernstein quadrupling-precision filter*: `perfectPower(m)` strips $v = \operatorname{ctz}(m)$ ($m = 2^v u$, $u$ odd), restricts prime trials to prime divisors $p \mid v$ when $v > 0$, peels $p = 2$ via `isqrt`, and gates full `c.pow(p)` behind paired 2-adic `powMod2k` and truncated-mantissa `fpMatch` bounds (`0 <= cur.shr(exp2) - mant <= 12 * r`) `[proved]`. On $3 \cdot 2^{4096}$, runtime dropped from 39,020 μs to 1 μs (`0`–`1` μs through $s = 16,384$) `[checked by execution]`.
+  2. *Monotone `u64` bisection for `3 <= h <= lr + 6`*: replacing undamped Newton from $2^h$ with $h - 1 \le 36$ probes of `fpLe(fpPow(mid, r, prec), m)` guarantees $\hat{s} \in \{s, s + 1\}$ in $O(\log^2 r \cdot M(\text{prec}))$ instead of $\Theta(r)$ iterations `[proved]`.
+  3. *Third hidden $\Theta(L^2)$ bottleneck uncovered by `p04` in `h <= 2`*: for all primes $p \in (L/2, L]$ ($\Theta(L / \log L)$ primes), baseline `irootApprox` evaluated exact $1.585 L$-bit `3.pow(p)` and `2.pow(p)`, causing `perfectPower((3 << 8192) + 1)` to jump 8.6× to 132,272 μs ([p04_verify_1_2.out](file:///home/user1/mega/virgilbignum/lab/2026-11-30/audit-excellence/probe/p04_verify_1_2.out)); replacing that branch with `fpLe(fpPow(3, r, 64), m)` and `int.!(r) < mb` reduces it to $O(\log r)$ `[proved]`, cutting `perfectPower((3 << s) + 1)` to 278, 607, 1,212, 2,557, 7,665, and 17,274 μs for $s = 512, 1024, 2048, 4096, 8192, 16384$ (2.25× doubling ratio at 16,384 bits, [p05_verify_1_2.out](file:///home/user1/mega/virgilbignum/lab/2026-11-30/audit-excellence/probe/p05_verify_1_2.out)) `[checked by execution]`.
+- **All three boundary crashes fixed**:
+  - `BigRootComb.iroot` ([BigRootComb.v3](file:///home/user1/mega/virgilbignum/lib/math/BigRootComb.v3#L88)): `u64.!(r) >= u64.!(m.bitLen())` handles all $r \ge \text{\texttt{0x80000000u}}$ cleanly `[checked by execution]`.
+  - `BigUint`/`BigInt` `int.min` shifts ([BigUint.v3](file:///home/user1/mega/virgilbignum/lib/math/BigUint.v3#L221-L244), [BigInt.v3](file:///home/user1/mega/virgilbignum/lib/math/BigInt.v3#L51-L65)): unsigned magnitude dispatch via `u32.view(0 - s)` eliminates mutual recursion (`ONE.shl(int.min) == 0`, `NEG_ONE.shl(int.min) == -1`, `ZERO.shr(int.min) == 0`) `[checked by execution]`.
+  - `BigFmt` 64-bit capacity & power-of-two radices ([BigFmt.v3](file:///home/user1/mega/virgilbignum/lib/math/BigFmt.v3#L71-L81)): 64-bit `cap` scaling formats `ONE.shl(1740262)` into all 523,872 decimal digits in 1.54 s (`p05`), and unified `renderPow2`/`parsePow2` handles radices $\{2, 4, 8, 16, 32\}$ in $O(L)$ `[checked by execution]`.
+- **Single-HGCD Jacobi & representation-invariant equality/hashing**:
+  - Deleting the duplicate `BigGcd.gcd` pre-check in [BigJacobi.v3](file:///home/user1/mega/virgilbignum/lib/math/BigJacobi.v3#L117-L157) halves Jacobi/Kronecker Half-GCD work identically `[proved]`.
+  - [BigRatCrt.v3](file:///home/user1/mega/virgilbignum/lib/math/BigRatCrt.v3#L16-L36), [BigUint.v3](file:///home/user1/mega/virgilbignum/lib/math/BigUint.v3#L40-L44), and [BigInt.v3](file:///home/user1/mega/virgilbignum/lib/math/BigInt.v3#L30) enforce `a.eq(b) <==> a.cmp(b) == 0` and canonical `hash()` across unnormalized zeros, trailing zero limbs, `-0`, and unreduced fractions, and `crtCoprime` rejects zero moduli cleanly `[checked by execution]`.
+
+**II. Sub-Quadratic Arithmetic Kernel Upgrades Delivered**
+
+- **Unbounded Schönhage–Strassen Fermat-ring FFT ([BigFft.v3](file:///home/user1/mega/virgilbignum/lib/math/BigFft.v3#L1-L95))**: word-aligned cyclic convolution over $\mathbb{Z}/(2^M + 1)\mathbb{Z}$ with one-step `reduceFermat` and pure bit-shift roots of unity removes the $2^{21}$-limb ceiling and establishes unconditional $O(L \log L \log \log L)$ multiplication for all limb lengths `[proved]`.
+- **Division-free Montgomery NTT & overlap-add convolution ([BigNtt.v3](file:///home/user1/mega/virgilbignum/lib/math/BigNtt.v3#L1-L156))**: 32-bit Montgomery butterflies and stage-cached twiddle vectors eliminate every `%` division from input loading, butterflies, pointwise products, and inverse scaling (`2048 × 2048`-limb product in 3.0 ms), while `mulUnbalanced` reuses the forward transform of the shorter operand in $O(W_a \log W_b)$ (`8192 × 128`-limb product in 6.5 ms, matching `BigFft` bit-for-bit) `[checked by execution]`.
+- **6-tier multiplication cascade, Toom-3, scratch Karatsuba, & Mulders products ([BigMul.v3](file:///home/user1/mega/virgilbignum/lib/math/BigMul.v3#L1-L189))**: cascades schoolbook ($\le 12$), zero-recursive-allocation scratch Karatsuba ($13..35$), Bodrato (2007) 5-point Toom-3 ($36..95$ with exact $O(L)$ Hensel `divExact3` via $\text{\texttt{0xAAAAAAABu}}$), unbalanced slicing, `BigNtt`, and `BigFft`, plus Mulders (2000) exact `mulLow` and `mulMid` (verified in [BigKernelTest.v3](file:///home/user1/mega/virgilbignum/test/bigint/BigKernelTest.v3)) `[checked by execution]`.
+- **Quotient-sized division & checked exact division ([BigDivMod.v3](file:///home/user1/mega/virgilbignum/lib/math/BigDivMod.v3#L93-L123), [Big2Adic.v3](file:///home/user1/mega/virgilbignum/lib/math/Big2Adic.v3#L105-L122))**: truncated $(\Delta + 34)$-bit divisor scaling computes `a.div(d)` in $O(M(\Delta))$ whenever $r_{\text{top}} + \hat{q} + 1 \le d_0$ `[proved]`, dividing a 4,112-limb dividend by a 4,096-limb divisor in 24 μs (`p05`) `[checked by execution]`; [Big2Adic.v3](file:///home/user1/mega/virgilbignum/lib/math/Big2Adic.v3) adds `divExactChecked`, Mulders-backed `mulMod2k`, and Carmichael-reduced `powMod2kBig` `[checked by execution]`.
+- **CIOS Montgomery, adaptive sliding-window, Pippenger multi-exponentiation, & packed pre-sieve ([Big2Adic.v3](file:///home/user1/mega/virgilbignum/lib/math/Big2Adic.v3#L125-L219), [BigPrime.v3](file:///home/user1/mega/virgilbignum/lib/math/BigPrime.v3#L1-L245))**: Koç–Acar–Kaliski (1996) word-level CIOS (`wd <= 32`) + Mulders REDC (`wd > 32`) backs adaptive $w$-bit `powModWin` ($w \in \{1, 4, 5, 6\}$), Straus–Pippenger (1980) $2^w$-ary bucket `multiPowMod`, zero-allocation 4-word `remU32` pre-sieving across all 25 primes $\le 97$, and pure Montgomery-space Baillie–PSW and Cipolla square roots `[checked by execution]`.
+
 ::: {.callout-note}
 ## Open
-- Prioritize immediate defect-fix patch on `lib/math/` (`perfectPower`, `irootApprox`, `iroot` cast, `int.min` shifts, `BigFmt` `cap`, `BigJacobi` 2× GCD, `BigRat.eq`) versus designing `BigFactor` / `BigDyadic` / `BigPoly` first.
-- Decide whether constant-time side-channel-resistant modular arithmetic (`ConstMont`) is in scope alongside canonical variable-time algebraic `BigUint`.
+- Proceed to Layer III (certified primality `PrimeCert` / `verifyPrimeCert` + `BigFactor` $\rho$/$p\mp 1$/ECM/SIQS + multiplicative functions) or Layer IV (`BigDyadic`/`BigBall`, `BigPoly`/`BigAlg`, `BigPAdic`, `BigMat`/`BigLattice`).
 :::
 
 ::: {.callout-note}
 ## Log
-- Initialized baseline audit study at commit `dadf6d88d74202714fe6404e88ece82742c0440e`.
+- Superseded baseline `dadf6d8` defect audit in `@sec-audit` with the verified sub-quadratic kernel architecture after fixing `perfectPower`, `irootApprox` (`h <= 2` and `h <= lr + 6`), `iroot` cast, `int.min` shifts, `BigFmt` capacity, `BigJacobi` duplicate GCD, and `BigRat` equality.
 :::

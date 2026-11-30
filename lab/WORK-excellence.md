@@ -1,25 +1,19 @@
 # WORK-excellence: Reference-Grade Constructive Bignum & Number Theory for Virgil
 
-Baseline commit: `dadf6d88d74202714fe6404e88ece82742c0440e`
 Active study: `lab/2026-11-30/audit-excellence/`
 
 ## Current Status
 
-`lib/math/*.v3` (11 files, 1,775 LOC) passes 16/16 unit suites across `v3i`, `v3i -ra`, `x86-64`, and `jvm` (`checked by execution`), but contains five confirmed invariant/boundary defects (`proved`, `checked by execution`) and four missing mathematical/ergonomic layers required for reference-grade constructive foundations.
+`lib/math/*.v3` comprises 13 zero-dependency modules (2,335 LOC, every file $\le 250$ lines) passing 17/17 test suites across `v3i`, `v3i -ra`, native `x86-64`, `jvm`, and `FullVirgilLib`, plus 10/10 `DivideByZeroException` trap checks (`checked by execution`).
 
-## Open Defect Queue (`lib/math/`)
+Layers I (Immediate Invariant & Correctness Repairs) and II (Sub-Quadratic Arithmetic Kernel Completion) are complete:
+- **Unbounded 6-tier multiplication (`BigMul`, `BigNtt`, `BigFft`)**: schoolbook ($\le 12$), zero-recursive-allocation scratch Karatsuba ($13..35$), Bodrato (2007) 5-point Toom-3 ($36..95$ with exact Hensel `divExact3`), unbalanced slicing, division-free 3-prime Montgomery NTT with stage-cached twiddles and $O(W_a \log W_b)$ overlap-add convolution, and unbounded Schönhage–Strassen (1971) Fermat-ring FFT in $\mathbb{Z}/(2^M + 1)\mathbb{Z}$, plus Mulders (2000) `mulLow` and `mulMid`.
+- **Quotient-sized & checked exact division (`BigDivMod`, `Big2Adic`)**: $(\Delta + 34)$-bit divisor-scaled `divRem` and $O(M(\Delta))$ `divOnly`, checked `divExactChecked`, Mulders-backed `mulMod2k`, Carmichael-reduced `powMod2kBig`, and zero-allocation `remU32`.
+- **Montgomery & exponentiation unification (`BigMont`, `BigPrime`)**: Koç–Acar–Kaliski (1996) word-level CIOS (`wd <= 32`) + Mulders REDC (`wd > 32`), adaptive $w$-bit odd sliding-window `powModWin`, Straus–Pippenger (1980) $2^w$-ary bucket `multiPowMod`, 4-word zero-allocation prime pre-sieve up to $97$, and pure Montgomery-space Baillie–PSW and Cipolla `sqrtModPrime`.
+- **Invariants, roots, formatting, & equality (`BigRootComb`, `BigJacobi`, `BigFmt`, `BigRatCrt`, `BigUint`, `BigInt`)**: sub-quadratic `perfectPower` on all even and odd inputs, $O(\log r)$ `h <= 2` and `u64`-bisected `h <= lr + 6` `irootApprox` base cases, safe `r >= 0x80000000u` `iroot`, safe `int.min` shifts, 64-bit `BigFmt` capacity scaling + $O(L)$ power-of-two radices $\{2, 4, 8, 16, 32\}$, single-HGCD `BigJacobi.jacobi`, canonical `eq`/`cmp` agreement on `BigRat`, and representation-invariant `hash()`.
 
-1. **`BigRootComb.perfectPower` quadratic blowup**: $\Theta((L / \log L) M(L)) = \Omega(L^2)$ on $m = 3 \cdot 2^s$ ($s \ge 64$), where $64 \mid \operatorname{ctz}(m)$ disables the $\bmod\, 2^{64}$ filter for all even root candidates. Fix: strip $v = \operatorname{ctz}(m)$ first, restrict primes to $p \mid v$ when $v > 0$, and apply Bernstein (1998) interval filtering on odd $u = m \gg v$.
-2. **`BigRootComb.irootApprox` linear-in-$r$ base case**: `h <= lr + 6` runs undamped Newton from $2^h$ in $\Theta(r)$ steps when $2^h > r$. Fix: $h$-bit bisection over $[2^{h-1}, 2^h)$ in $h - 1 \le 37$ probes.
-3. **`BigRootComb.iroot` `u32` cast trap**: `int.!(r)` at `BigRootComb.v3:58` throws `!TypeCheckException` for $r \ge \text{\texttt{0x80000000u}}$.
-4. **`BigUint`/`BigInt` `int.min` shift recursion**: `0 - int.min == int.min` in `BigUint.v3:219,229` and `BigInt.v3:52,56` causes `!StackOverflow`.
-5. **`BigFmt.toRadix` 32-bit overflow**: `(x.bitLen() * 1234) >> 12` at `BigFmt.v3:68,74` overflows `int` for $\operatorname{bitLen}(x) \ge 1,740,263$, throwing `!LengthCheckException`.
-6. **Redundant 2x Half-GCD in `BigJacobi.jacobi`**: `BigJacobi.v3:122` runs `BigGcd.gcd(u, v)` before `hgcdJ`, doubling Jacobi/Kronecker runtime.
-7. **Unboxed value equality & canonicalization**: `BigUint == BigUint` compares `Array<u32>` references; raw `BigRat(0, 2)` violates `eq` vs `cmp == 0` agreement.
+## Next Aims (Layers III–V)
 
-## Expansion Roadmap
-
-- **Kernel**: Schönhage–Strassen Fermat-ring FFT (removing the $2^{21}$-limb NTT cliff), Montgomery/Harvey lazy-$4P$ division-free NTT butterflies, Toom-3 (24–96 limbs), scratch-arena Karatsuba, unbalanced overlap-add convolution, Mulders short/middle products, quotient-sized Burnikel–Ziegler / Cook–Newton division, checked `divExactChecked`, word-level CIOS `BigMont` + Pippenger `multiPowMod`, allocation-free `remU32`/`remU64`.
-- **Certified Number Theory**: Separate `isBpswPrime` from Brillhart–Lehmer–Selfridge ($N \mp 1$) / Pratt / ECPP `PrimeCert` + polynomial-time `verifyPrimeCert`; add `BigFactor` (Pollard $\rho$-Brent, $p \mp 1$, projective Montgomery-$xz$ ECM, SIQS), $\varphi$, $\lambda$, $\mu$, $\operatorname{ord}_n$, Goetgheluck prime-sieve `binomial`, Rabin–Shallit four-squares.
-- **Constructive Higher Rings**: Directed-rounding `BigDyadic` and Arb-style `BigBall` midpoint-radius intervals with binary-splitting elementary functions; `BigPoly` (Kronecker substitution, $\mathbb{F}_p[x]$ HGCD/Cantor–Zassenhaus, subresultants, Collins–Akritas real root isolation) and exact real algebraic numbers `BigAlg`; complete 2-adic `log2Adic`/`exp2Adic`/`dlog2Adic` and general `BigPAdic`; Dixon $p$-adic linear solver, HNF/SNF, and exact LLL (`BigMat`/`BigLattice`).
-- **Virgil Integration & Verification**: Representation-invariant `hash()`, checked narrowing `tryTo*`, exact IEEE-754 `float`/`double` interop, minimal two's-complement bytes & ULEB128/SLEB128, optional `StringBuilder` `%q` adapter, forced-threshold differential fuzzing, and empirical $T(2L)/T(L)$ complexity regression gates in `test.sh`.
+1. **Layer III (Certified Primality & Factorization)**: Separate heuristic `isBpswPrime` from Brillhart–Lehmer–Selfridge ($N \mp 1$) / Pratt / ECPP `PrimeCert` + deterministic `verifyPrimeCert`; implement `BigFactor` (Brent–Pollard $\rho$, $p \mp 1$, projective Montgomery-$xz$ ECM, SIQS), $\varphi$, $\lambda$, $\mu$, $\operatorname{ord}_n$, Goetgheluck prime-sieve `binomial`, and Rabin–Shallit four-squares.
+2. **Layer IV (Constructive Higher Rings)**: Directed-rounding `BigDyadic` and Arb-style `BigBall` midpoint-radius intervals with binary-splitting elementary functions; `BigPoly` (Kronecker substitution, $\mathbb{F}_p[x]$ HGCD/Cantor–Zassenhaus, subresultants, Collins–Akritas real root isolation) and real algebraic numbers `BigAlg`; 2-adic `log2Adic`/`exp2Adic`/`dlog2Adic` and general `BigPAdic`; Dixon $p$-adic linear solver, HNF/SNF, and exact LLL (`BigMat`/`BigLattice`).
+3. **Layer V (Virgil Stdlib & Verification Gates)**: Checked narrowing `tryTo*`, exact IEEE-754 `float`/`double` conversions, signed minimal two's-complement bytes & ULEB128/SLEB128 codecs, optional `StringBuilder` `%q` bridge, forced-crossover differential fuzzing, and automated $T(2L)/T(L)$ empirical doubling-ratio gates in `test.sh`.
