@@ -1,0 +1,49 @@
+// Baseline: dadf6d88d74202714fe6404e88ece82742c0440e
+// Empirical audit probe for virgilbignum correctness, equality, and asymptotic invariants.
+
+def putKV(k: string, v: int) {
+	System.puts(k); System.puts("="); System.puti(v); System.ln();
+}
+
+def main(args: Array<string>) -> int {
+	var mode = if(args.length > 0 && args[0].length > 0, args[0][0] - '0', 0);
+	if (mode == 1) {
+		var r = BigRootComb.iroot(BigUints.fromU32(5u), 0x80000000u);
+		return r.0.wordLen();
+	}
+	if (mode == 2) {
+		return BigUints.ONE.shl(int.min).wordLen();
+	}
+	if (mode == 3) {
+		return BigUints.ONE.shl(1740000).toString().length;
+	}
+
+	// 1. Virgil == vs .eq and non-canonical BigRat zero discrepancy
+	var u1 = BigUints.fromU32(5u), u2 = BigUints.fromU32(5u);
+	putKV("uint_op_eq", if(u1 == u2, 1, 0));
+	putKV("uint_meth_eq", if(u1.eq(u2), 1, 0));
+	var rz = BigRat(BigInts.ZERO, BigUints.TWO);
+	putKV("rat_cmp_zero", if(rz.cmp(BigRats.ZERO) == 0, 1, 0));
+	putKV("rat_eq_zero", if(rz.eq(BigRats.ZERO), 1, 0));
+
+	// 2. Super-quadratic Theta(L^2) scaling in BigRootComb.perfectPower(3 << s)
+	for (s in [512, 1024, 2048, 4096]) {
+		var m = BigUints.fromU32(3u).shl(s);
+		var t0 = System.ticksUs();
+		var pp = BigRootComb.perfectPower(m);
+		var dt = System.ticksUs() - t0;
+		if (pp.0) return 99;
+		System.puts("perfectPower_3shl_"); System.puti(s); System.puts("_us="); System.puti(dt); System.ln();
+	}
+
+	// 3. Theta(r) Newton crawl in irootApprox base case (h = 20 <= lr + 6)
+	for (r in [1024u, 2048u, 4096u]) {
+		var m = BigUints.ONE.shl(19 * int.!(r));
+		var t0 = System.ticksUs();
+		var ir = BigRootComb.iroot(m, r);
+		var dt = System.ticksUs() - t0;
+		if (!ir.1) return 98;
+		System.puts("iroot_h20_r"); System.puti(int.!(r)); System.puts("_us="); System.puti(dt); System.ln();
+	}
+	return 0;
+}
