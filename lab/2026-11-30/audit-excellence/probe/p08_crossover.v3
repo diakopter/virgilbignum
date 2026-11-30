@@ -1,0 +1,42 @@
+// Probe p08: measures exact empirical Toom-3 vs 3-prime Montgomery NTT crossover and Fibonacci HGCD scaling across 6k..48k.
+
+def pRand(words: int, seed: u32) -> BigUint {
+	var a = Array<u32>.new(words), x = seed;
+	for (i < words) { x ^= x << 13; x ^= x >> 17; x ^= x << 5; a[i] = x; }
+	if (words > 0 && a[words - 1] == 0) a[words - 1] = 0x80000001u;
+	return BigUints.canon(a);
+}
+
+def minUs(iters: int, f: void -> int) -> int {
+	var best = 0x7FFFFFFF, sink = 0;
+	for (k < 3) {
+		var t0 = System.ticksUs();
+		for (i < iters) sink ^= f();
+		var dt = System.ticksUs() - t0;
+		if (dt < 1) dt = 1;
+		if (dt < best) best = dt;
+	}
+	if (sink == 0x12345678) System.puti(sink);
+	return best;
+}
+
+def main(args: Array<string>) -> int {
+	for (w in [64, 96, 128, 192, 256, 384, 512, 768]) {
+		var a = pRand(w, 0x11110000u + u32.!(w)), b = pRand(w, 0x22220000u + u32.!(w));
+		var tToom = minUs(10, fun => BigMul.toom3Mul(a, b).wordLen());
+		var tNtt = minUs(10, fun => BigNtt.mul(a, b).wordLen());
+		System.puts("w="); System.puti(w);
+		System.puts(" toom10_us="); System.puti(tToom);
+		System.puts(" ntt10_us="); System.puti(tNtt); System.ln();
+	}
+
+	for (n in [6000u, 12000u, 24000u, 48000u]) {
+		var fa = BigRootComb.fib(n + 1u), fb = BigRootComb.fib(n);
+		var tg = minUs(1, fun => BigGcd.gcd(fa, fb).wordLen());
+		var tj = minUs(1, fun => BigJacobi.kronecker(BigInts.fromUint(fb), BigInts.fromUint(fa)));
+		System.puts("fib_"); System.puti(int.!(n));
+		System.puts(": gcd_us="); System.puti(tg);
+		System.puts(" jac_us="); System.puti(tj); System.ln();
+	}
+	return 0;
+}
