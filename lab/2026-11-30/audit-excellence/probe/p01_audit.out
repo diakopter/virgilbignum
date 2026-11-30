@@ -1,0 +1,66 @@
+# path: lab/2026-11-30/audit-excellence/probe/p01_audit.out
+# baseline: dadf6d88d74202714fe6404e88ece82742c0440e
+=== existing test.sh ===
+v3i        16/16 Big* tests ok
+v3i -ra    16/16 Big* tests ok
+##>16 lib tests
+##+BigTheory:bpsw_cipolla_shamir
+##-ok
+##+BigTheory:iroot_perfect_power_comb
+##-ok
+##+BigTheory:rat_recon_and_cornacchia
+##-ok
+##+BigTheory:jacobi_and_kronecker
+##-ok
+##+BigExt:bigrat_and_crt_trees
+##-ok
+##+BigExt:hensel_2adic_divexact_mont
+##-ok
+##+BigExt:twos_comp_and_radix36
+##-ok
+##+BigExt:ntt_mul_and_sq
+##-ok
+##+BigInt:fmt_subquadratic
+##-ok
+##+BigInt:hgcd_egcd_modinv
+##-ok
+##+BigInt:signed_ring_and_div
+##-ok
+##+BigUint:isqrt_exact
+##-ok
+##+BigUint:divrem_and_mod
+##-ok
+##+BigUint:add_sub_kara
+##-ok
+##+BigUint:bytes_endian
+##-ok
+##+BigUint:canon_and_bits
+##-ok
+x86-64     16/16 Big* tests ok
+jvm        16/16 Big* tests ok
+x86-64     FullVirgilLib    ok
+div-zero   8/8 v3i+x86-64   ok
+=== compile p01_audit ===
+=== mode 0: equality & scaling ===
+uint_op_eq=0
+uint_meth_eq=1
+rat_cmp_zero=1
+rat_eq_zero=0
+perfectPower_3shl_512_us=882
+perfectPower_3shl_1024_us=2622
+perfectPower_3shl_2048_us=8850
+perfectPower_3shl_4096_us=39020
+iroot_h20_r1024_us=4930
+iroot_h20_r2048_us=7275
+iroot_h20_r4096_us=17607
+=== mode 1: iroot(5, 0x80000000u) ===
+!TypeCheckException
+	in BigRootComb.iroot() [/home/user1/mega/virgilbignum/lib/math/BigRootComb.v3 @ 58:26]
+	in main() [/home/user1/mega/virgilbignum/lab/2026-11-30/audit-excellence/probe/p01_audit.v3 @ 11:42]
+
+=== mode 2: ONE.shl(int.min) ===
+!StackOverflow
+
+exit=255
+=== mode 3: ONE.shl(1740000).toString() ===
+exit=17

@@ -1,0 +1,6 @@
+// Baseline: dadf6d88d74202714fe6404e88ece82742c0440e
+// Verifies exact threshold bitLen >= 1740263 (ceil(2^31 / 1234)) where BigFmt.toRadix overflows int32 cap.
+
+def main(args: Array<string>) -> int {
+	return BigUints.ONE.shl(1740262).toString().length;
+}
