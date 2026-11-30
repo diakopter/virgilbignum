@@ -55,8 +55,8 @@ component BigRootComb {
 	private def irootApprox(m: BigUint, r: u32) -> BigUint {
 		var mb = m.bitLen(), h = (mb - 1) / int.!(r) + 1, lr = BigUints.bitLen32(r);
 		if (h <= 2) {
-			for (c = 3u; c >= 2u; c--) if (BigUints.fromU32(c).pow(r).cmp(m) <= 0) return BigUints.fromU32(c);
-			return BigUints.ONE;
+			if (fpLe(fpPow(BigUints.fromU32(3u), r, 64), m)) return BigUints.fromU32(3u);
+			return if(int.!(r) < mb, BigUints.TWO, BigUints.ONE);
 		}
 		var prec = h + lr + 20;
 		if (h <= lr + 6) {
