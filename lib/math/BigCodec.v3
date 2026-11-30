@@ -1,0 +1,216 @@
+// Copyright 2026 Virgil authors. All rights reserved.
+// See LICENSE for details of Apache 2.0 license.
+
+// Exact O(L) binary codecs (LE/BE unsigned, minimal signed two's-complement, ULEB128/SLEB128)
+// and IEEE-754 round-to-nearest-even float/double conversions for BigUint, BigInt, and BigRat.
+component BigCodec {
+	def writeBytesLE(x: BigUint, out: Range<byte>) {
+		var w = x.wordLen();
+		for (i < out.length) { var k = i >> 2; out[i] = if(k < w, byte.view(x.limbs[k] >> u5.view((i & 3) << 3)), 0); }
+	}
+	def toBytesLE(x: BigUint) -> Array<byte> {
+		var out = Array<byte>.new((x.bitLen() + 7) >> 3);
+		writeBytesLE(x, out);
+		return out;
+	}
+	def toBytesBE(x: BigUint) -> Array<byte> {
+		var n = (x.bitLen() + 7) >> 3, out = Array<byte>.new(n), w = x.wordLen();
+		for (i < n) { var le = n - 1 - i, k = le >> 2; out[i] = if(k < w, byte.view(x.limbs[k] >> u5.view((le & 3) << 3)), 0); }
+		return out;
+	}
+	def fromBytesLE(b: Range<byte>) -> BigUint {
+		if (b.length == 0) return BigUints.ZERO;
+		var r = Array<u32>.new((b.length + 3) >> 2);
+		for (i < b.length) r[i >> 2] |= u32.!(b[i]) << u5.view((i & 3) << 3);
+		return BigUints.canon(r);
+	}
+	def fromBytesBE(b: Range<byte>) -> BigUint {
+		if (b.length == 0) return BigUints.ZERO;
+		var r = Array<u32>.new((b.length + 3) >> 2);
+		for (i < b.length) { var le = b.length - 1 - i; r[le >> 2] |= u32.!(b[i]) << u5.view((le & 3) << 3); }
+		return BigUints.canon(r);
+	}
+
+	// Minimal non-empty signed two's-complement byte arrays (ASN.1 DER / JVM BigInteger / SMT convention).
+	def toTwosBytesLE(x: BigInt) -> Array<byte> {
+		if (x.isZero()) return [0];
+		if (!x.isNeg) {
+			var n = (x.mag.bitLen() >> 3) + 1, out = Array<byte>.new(n);
+			writeBytesLE(x.mag, out);
+			return out;
+		}
+		var u = x.mag.sub(BigUints.ONE), n = (u.bitLen() >> 3) + 1, out = Array<byte>.new(n);
+		writeBytesLE(u, out);
+		for (i < n) out[i] = byte.view(~out[i]);
+		return out;
+	}
+	def toTwosBytesBE(x: BigInt) -> Array<byte> {
+		var le = toTwosBytesLE(x), n = le.length, out = Array<byte>.new(n);
+		for (i < n) out[i] = le[n - 1 - i];
+		return out;
+	}
+	def fromTwosBytesLE(b: Range<byte>) -> BigInt {
+		if (b.length == 0) return BigInts.ZERO;
+		if ((b[b.length - 1] & 0x80) == 0) return BigInt(false, fromBytesLE(b));
+		var inv = Array<byte>.new(b.length);
+		for (i < b.length) inv[i] = byte.view(~b[i]);
+		return BigInt(true, fromBytesLE(inv).addU32(1u));
+	}
+	def fromTwosBytesBE(b: Range<byte>) -> BigInt {
+		if (b.length == 0) return BigInts.ZERO;
+		if ((b[0] & 0x80) == 0) return BigInt(false, fromBytesBE(b));
+		var inv = Array<byte>.new(b.length);
+		for (i < b.length) inv[i] = byte.view(~b[i]);
+		return BigInt(true, fromBytesBE(inv).addU32(1u));
+	}
+
+	// Linear-time O(L) ULEB128 and SLEB128 codecs (DWARF / WebAssembly convention).
+	private def bits7At(u: BigUint, bitOff: int) -> u32 {
+		var w = bitOff >> 5, wx = u.wordLen();
+		if (w >= wx) return 0u;
+		var bo = bitOff & 31, v = u.limbs[w] >> u5.view(bo);
+		if (bo > 25 && w + 1 < wx) v |= u.limbs[w + 1] << u5.view(32 - bo);
+		return v & 0x7Fu;
+	}
+	def encodeUleb128(x: BigUint) -> Array<byte> {
+		if (x.isZero()) return [0];
+		var n = (x.bitLen() + 6) / 7, out = Array<byte>.new(n);
+		for (i < n) out[i] = byte.view(bits7At(x, i * 7) | (if(i + 1 < n, 0x80u, 0u)));
+		return out;
+	}
+	def decodeUleb128(a: Range<byte>, pos: int) -> (int, BigUint) {
+		if (pos < 0 || pos >= a.length) return (-1, BigUints.ZERO);
+		var end = pos;
+		while (end < a.length && (a[end] & 0x80) != 0) end++;
+		if (end >= a.length) return (-1, BigUints.ZERO);
+		var len = end - pos + 1, r = Array<u32>.new((len * 7 + 31) >> 5);
+		for (i < len) {
+			var g = u32.!(a[pos + i] & 0x7F), bitOff = i * 7, w = bitOff >> 5, bo = bitOff & 31;
+			r[w] |= g << u5.view(bo);
+			if (bo > 25) r[w + 1] |= g >> u5.view(32 - bo);
+		}
+		return (len, BigUints.canon(r));
+	}
+	def encodeSleb128(x: BigInt) -> Array<byte> {
+		if (x.isZero()) return [0];
+		if (!x.isNeg) {
+			var n = (x.mag.bitLen() + 7) / 7, out = Array<byte>.new(n);
+			for (i < n) out[i] = byte.view(bits7At(x.mag, i * 7) | (if(i + 1 < n, 0x80u, 0u)));
+			return out;
+		}
+		var u = x.mag.sub(BigUints.ONE), n = (u.bitLen() + 7) / 7, out = Array<byte>.new(n);
+		for (i < n) out[i] = byte.view(((~bits7At(u, i * 7)) & 0x7Fu) | (if(i + 1 < n, 0x80u, 0u)));
+		return out;
+	}
+	def decodeSleb128(a: Range<byte>, pos: int) -> (int, BigInt) {
+		if (pos < 0 || pos >= a.length) return (-1, BigInts.ZERO);
+		var end = pos;
+		while (end < a.length && (a[end] & 0x80) != 0) end++;
+		if (end >= a.length) return (-1, BigInts.ZERO);
+		var len = end - pos + 1, neg = (a[end] & 0x40) != 0, r = Array<u32>.new((len * 7 + 31) >> 5);
+		for (i < len) {
+			var raw = u32.!(a[pos + i] & 0x7F), g = if(neg, (~raw) & 0x7Fu, raw);
+			var bitOff = i * 7, w = bitOff >> 5, bo = bitOff & 31;
+			r[w] |= g << u5.view(bo);
+			if (bo > 25) r[w + 1] |= g >> u5.view(32 - bo);
+		}
+		var mag = BigUints.canon(r);
+		return (len, if(neg, BigInt(true, mag.addU32(1u)), BigInt(false, mag)));
+	}
+
+	// Exact IEEE-754 binary32/binary64 round-to-nearest-ties-to-even conversions.
+	private def intToIeeeBits(mag: BigUint, neg: bool, mbits: int, expBits: int, bias: int) -> u64 {
+		if (mag.isZero()) return 0uL;
+		var fbits = u6.view(mbits - 1), sign = if(neg, 1uL << u6.view(mbits + expBits - 1), 0uL);
+		var inf = ((1uL << u6.view(expBits)) - 1uL) << fbits, b = mag.bitLen();
+		if (b > bias + 2) return sign | inf;
+		var top: u64;
+		if (b <= mbits) {
+			top = mag.toU64() << u6.view(mbits - b);
+		} else {
+			var sh = b - mbits;
+			top = mag.shr(sh).toU64();
+			var guard = mag.bit(sh - 1), sticky = mag.ctz() < (sh - 1);
+			if (guard == 1 && (sticky || (top & 1uL) != 0)) {
+				top++;
+				if (top == (1uL << u6.view(mbits))) { top >>= 1; b++; }
+			}
+		}
+		if (b - 1 > bias) return sign | inf;
+		return sign | (u64.!(b - 1 + bias) << fbits) | (top & ((1uL << fbits) - 1uL));
+	}
+	private def ratToIeeeBits(r: BigRat, mbits: int, expBits: int, bias: int) -> u64 {
+		if (r.isZero()) return 0uL;
+		if (r.isInt()) return intToIeeeBits(r.num.mag, r.num.isNeg, mbits, expBits, bias);
+		var fbits = u6.view(mbits - 1), sign = if(r.num.isNeg, 1uL << u6.view(mbits + expBits - 1), 0uL);
+		var inf = ((1uL << u6.view(expBits)) - 1uL) << fbits, p = r.num.mag, q = r.d();
+		var minSubExp = 1 - bias - (mbits - 1), eHat = p.bitLen() - q.bitLen();
+		if (eHat > bias + 1) return sign | inf;
+		if (eHat < minSubExp - 2) return sign;
+		var ge = if(eHat >= 0, p.cmp(q.shl(eHat)) >= 0, p.shl(0 - eHat).cmp(q) >= 0);
+		var e = if(ge, eHat, eHat - 1);
+		if (e > bias) return sign | inf;
+		if (e < minSubExp - 1) return sign;
+		var ulpExp = if(e >= 1 - bias, e - (mbits - 1), minSubExp);
+		var divD = if(ulpExp >= 0, q.shl(ulpExp), q), numP = if(ulpExp < 0, p.shl(0 - ulpExp), p);
+		var qr = numP.divRem(divD), quo = qr.0.toU64(), cmpH = qr.1.shl(1).cmp(divD);
+		if (cmpH > 0 || (cmpH == 0 && (quo & 1uL) != 0)) quo++;
+		if (quo == 0) return sign;
+		if (e < 1 - bias) return sign | quo;
+		if (quo == (1uL << u6.view(mbits))) { quo >>= 1; e++; }
+		if (e > bias) return sign | inf;
+		return sign | (u64.!(e + bias) << fbits) | (quo & ((1uL << fbits) - 1uL));
+	}
+	private def ctz64(v: u64) -> int {
+		var lo = u32.view(v);
+		return if(lo != 0, BigUints.ctz32(lo), 32 + BigUints.ctz32(u32.view(v >> 32)));
+	}
+	private def unpackIeee(bits: u64, mbits: int, expBits: int, bias: int) -> (bool, bool, u64, int) {
+		var fbits = u6.view(mbits - 1), expMask = (1uL << u6.view(expBits)) - 1uL;
+		var neg = ((bits >> u6.view(mbits + expBits - 1)) & 1uL) != 0;
+		var be = int.!((bits >> fbits) & expMask), frac = bits & ((1uL << fbits) - 1uL);
+		if (be == int.!(expMask)) return (false, false, 0uL, 0);
+		if (be == 0 && frac == 0) return (true, false, 0uL, 0);
+		var mant = if(be == 0, frac, frac | (1uL << fbits));
+		var exp2 = (if(be == 0, 1 - bias, be - bias)) - (mbits - 1);
+		var tz = ctz64(mant);
+		return (true, neg, mant >> u6.view(tz), exp2 + tz);
+	}
+
+	def uintToDouble(x: BigUint) -> double { return double.view(intToIeeeBits(x, false, 53, 11, 1023)); }
+	def uintToFloat(x: BigUint) -> float { return float.view(u32.view(intToIeeeBits(x, false, 24, 8, 127))); }
+	def intToDouble(x: BigInt) -> double { return double.view(intToIeeeBits(x.mag, x.isNeg, 53, 11, 1023)); }
+	def intToFloat(x: BigInt) -> float { return float.view(u32.view(intToIeeeBits(x.mag, x.isNeg, 24, 8, 127))); }
+	def ratToDouble(x: BigRat) -> double { return double.view(ratToIeeeBits(x, 53, 11, 1023)); }
+	def ratToFloat(x: BigRat) -> float { return float.view(u32.view(ratToIeeeBits(x, 24, 8, 127))); }
+
+	def fromDoubleExact(val: double) -> (bool, BigInt) {
+		var u = unpackIeee(u64.view(val), 53, 11, 1023);
+		if (!u.0) return (false, BigInts.ZERO);
+		if (u.2 == 0) return (true, BigInts.ZERO);
+		if (u.3 < 0) return (false, BigInts.ZERO);
+		return (true, BigInts.of(u.1, BigUints.fromU64(u.2).shl(u.3)));
+	}
+	def fromDoubleTrunc(val: double) -> (bool, BigInt) {
+		var u = unpackIeee(u64.view(val), 53, 11, 1023);
+		if (!u.0) return (false, BigInts.ZERO);
+		if (u.2 == 0) return (true, BigInts.ZERO);
+		if (u.3 >= 0) return (true, BigInts.of(u.1, BigUints.fromU64(u.2).shl(u.3)));
+		if (0 - u.3 >= 64) return (true, BigInts.ZERO);
+		return (true, BigInts.of(u.1, BigUints.fromU64(u.2 >> u6.view(0 - u.3))));
+	}
+	def ratFromDouble(val: double) -> (bool, BigRat) {
+		var u = unpackIeee(u64.view(val), 53, 11, 1023);
+		if (!u.0) return (false, BigRats.ZERO);
+		if (u.2 == 0) return (true, BigRats.ZERO);
+		if (u.3 >= 0) return (true, BigRat(BigInts.of(u.1, BigUints.fromU64(u.2).shl(u.3)), BigUints.ONE));
+		return (true, BigRat(BigInts.of(u.1, BigUints.fromU64(u.2)), BigUints.ONE.shl(0 - u.3)));
+	}
+	def ratFromFloat(val: float) -> (bool, BigRat) {
+		var u = unpackIeee(u64.!(u32.view(val)), 24, 8, 127);
+		if (!u.0) return (false, BigRats.ZERO);
+		if (u.2 == 0) return (true, BigRats.ZERO);
+		if (u.3 >= 0) return (true, BigRat(BigInts.of(u.1, BigUints.fromU64(u.2).shl(u.3)), BigUints.ONE));
+		return (true, BigRat(BigInts.of(u.1, BigUints.fromU64(u.2)), BigUints.ONE.shl(0 - u.3)));
+	}
+}

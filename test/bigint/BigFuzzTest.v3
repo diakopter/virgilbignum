@@ -1,0 +1,148 @@
+// Copyright 2026 Virgil authors. All rights reserved.
+// See LICENSE for details of Apache 2.0 license.
+
+def FT = LibTests.register("BigFuzz", _, _);
+def FX = [
+	FT("forced_crossover_seams", test_forced_crossovers),
+	FT("narrowing_leb128_twos_emit", test_narrowing_and_codecs),
+	FT("ieee754_exact_ties_subnorm", test_ieee754_exact),
+	()
+];
+
+// Generates adversarial comb limbs stressing 0xFFFFFFFFu carries, 0x00000000u borrows, and 0x80000000u MSBs.
+def combUint(words: int, seed: u32) -> BigUint {
+	var a = Array<u32>.new(words), x = seed;
+	for (i < words) {
+		x ^= x << 13; x ^= x >> 17; x ^= x << 5;
+		var sel = x & 7u;
+		a[i] = if(sel == 0, 0u, if(sel == 1, 0xFFFFFFFFu, if(sel == 2, 1u, if(sel == 3, 0x80000000u, if(sel == 4, 0x7FFFFFFFu, x)))));
+	}
+	if (words > 0 && a[words - 1] == 0) a[words - 1] = 0xFFFFFFFFu;
+	return BigUints.canon(a);
+}
+
+def test_forced_crossovers(t: LibTest) {
+	var wAs = [1, 2, 3, 4, 5, 7, 9, 12, 16];
+	var wBs = [1, 2, 3, 5, 8, 11, 15];
+	for (ia < wAs.length) {
+		var a = combUint(wAs[ia], 0x9E3779B9u + u32.!(ia * 131));
+		var sRef = BigMul.schoolMul(a, a);
+		t.assert(BigMul.karaMulTier(a, a, 2).eq(sRef));
+		t.assert(BigMul.toom3Sq(a).eq(sRef));
+		t.assert(BigNtt.sq(a).eq(sRef));
+		if (ia % 2 == 0) t.assert(BigFft.sq(a).eq(sRef));
+		for (ib < wBs.length) {
+			var b = combUint(wBs[ib], 0x85EBCA6Bu + u32.!(ia * 53 + ib * 97));
+			var pRef = BigMul.schoolMul(a, b);
+			t.assert(BigMul.karaMulTier(a, b, 2).eq(pRef));
+			t.assert(BigMul.toom3Mul(a, b).eq(pRef));
+			t.assert(BigNtt.mul(a, b).eq(pRef));
+			if ((ia + ib) % 3 == 0) t.assert(BigFft.mul(a, b).eq(pRef));
+		}
+	}
+	// Forced baseMax = 3 recursive Mulders mulLow across comb inputs.
+	var ma = combUint(18, 0xC2B2AE35u), mb = combUint(17, 0x27D4EB2Fu), full = BigMul.schoolMul(ma, mb);
+	for (kw = 1; kw <= 16; kw++) {
+		var lo = BigUints.canon(BigMul.mulLowWith(ma.limbs, ma.wordLen(), mb.limbs, mb.wordLen(), kw, 3));
+		t.assert(lo.eq(Big2Adic.mod2k(full, kw * 32)));
+	}
+	// Forced overlap-add BigNtt.mulUnbalanced at tiny block width wb = 5.
+	var ua = combUint(23, 0x165667B1u), ub = combUint(5, 0xD3A2646Cu);
+	t.assert(BigUints.canon(BigNtt.mulUnbalanced(ua.limbs, ua.wordLen(), ub.limbs, ub.wordLen())).eq(BigMul.schoolMul(ua, ub)));
+}
+
+def assertBytes(t: LibTest, exp: Range<byte>, got: Range<byte>) {
+	t.asserteq(exp.length, got.length);
+	for (i < exp.length) t.asserteq(exp[i], got[i]);
+}
+
+def test_narrowing_and_codecs(t: LibTest) {
+	// Asymmetric two's-complement narrowing boundaries.
+	var iMin = BigInts.fromInt(int.min), iMax = BigInts.fromInt(int.max);
+	t.assert(iMin.fitsI32() && iMin.tryToI32().0 && iMin.tryToI32().1 == int.min);
+	t.assert(iMax.fitsI32() && iMax.tryToI32().1 == int.max);
+	t.assert(!iMin.neg().fitsI32() && !iMin.sub(BigInts.ONE).fitsI32());
+
+	var lMin = BigInts.fromLong(long.min), lMax = BigInts.fromLong(long.max);
+	t.assert(lMin.fitsI64() && lMin.tryToI64().0 && lMin.tryToI64().1 == long.min);
+	t.assert(lMax.fitsI64() && lMax.tryToI64().1 == long.max);
+	t.assert(!lMin.neg().fitsI64() && !lMin.sub(BigInts.ONE).fitsI64());
+
+	var u64Max = BigUints.fromU64(0xFFFFFFFFFFFFFFFFuL);
+	t.assert(u64Max.fitsU64() && !u64Max.fitsU32() && !u64Max.addU32(1u).fitsU64());
+	t.assert(BigInt(true, BigUints.ZERO).fitsU32() && !BigInts.NEG_ONE.fitsU32());
+
+	// Exact minimal DER / JVM signed two's-complement byte vectors.
+	assertBytes(t, [0x00], BigInts.ZERO.toTwosBytesBE());
+	assertBytes(t, [0x7F], BigInts.fromInt(127).toTwosBytesBE());
+	assertBytes(t, [0x00, 0x80], BigInts.fromInt(128).toTwosBytesBE());
+	assertBytes(t, [0xFF], BigInts.NEG_ONE.toTwosBytesBE());
+	assertBytes(t, [0x80], BigInts.fromInt(-128).toTwosBytesBE());
+	assertBytes(t, [0xFF, 0x7F], BigInts.fromInt(-129).toTwosBytesBE());
+	assertBytes(t, [0xFF, 0x00], BigInts.fromInt(-256).toTwosBytesBE());
+	t.assert(BigInts.fromTwosBytesBE([0xFF, 0xFF, 0x80]).eq(BigInts.fromInt(-128)));
+
+	// Exact WebAssembly / DWARF ULEB128 & SLEB128 vectors + multi-limb round-trips.
+	assertBytes(t, [0xE5, 0x8E, 0x26], BigUints.fromU32(624485u).toUleb128());
+	assertBytes(t, [0xC0, 0xBB, 0x78], BigInts.fromInt(-123456).toSleb128());
+	assertBytes(t, [0x7F], BigInts.NEG_ONE.toSleb128());
+	assertBytes(t, [0x40], BigInts.fromInt(-64).toSleb128());
+	assertBytes(t, [0xBF, 0x7F], BigInts.fromInt(-65).toSleb128());
+	assertBytes(t, [0x3F], BigInts.fromInt(63).toSleb128());
+	assertBytes(t, [0xC0, 0x00], BigInts.fromInt(64).toSleb128());
+	t.assert(BigUints.decodeUleb128([0x80, 0x81], 0).0 < 0);
+	t.assert(BigInts.decodeSleb128([0xFF, 0x7F], 0).1.eq(BigInts.NEG_ONE));
+
+	for (neg in [false, true]) {
+		var x = BigInts.of(neg, combUint(13, if(neg, 0xCAFE1111u, 0xBABE2222u)));
+		t.assert(BigInts.fromTwosBytesLE(x.toTwosBytesLE()).eq(x));
+		t.assert(BigInts.fromTwosBytesBE(x.toTwosBytesBE()).eq(x));
+		var sl = x.toSleb128(), ds = BigInts.decodeSleb128(sl, 0);
+		t.asserteq(sl.length, ds.0);
+		t.assert(ds.1.eq(x));
+		if (!neg) {
+			var ul = x.mag.toUleb128(), du = BigUints.decodeUleb128(ul, 0);
+			t.asserteq(ul.length, du.0);
+			t.assert(du.1.eq(x.mag));
+		}
+	}
+	// Zero-copy StringBuilder emit integration.
+	var sb = StringBuilder.new();
+	BigInts.fromInt(-987654321).emit(sb.putr).puts(" ");
+	BigRats.make(BigInts.fromInt(22), BigInts.fromInt(7)).emit(sb.putr);
+	t.assert_string("-987654321 22/7", sb.toString());
+}
+
+def test_ieee754_exact(t: LibTest) {
+	// Round-to-nearest-ties-to-even at 53-bit mantissa boundary.
+	var p53 = BigUints.ONE.shl(53);
+	t.asserteq(u64.view(9007199254740992.0d), u64.view(p53.addU32(1u).toDouble())); // tie to even -> down
+	t.asserteq(u64.view(9007199254740994.0d), u64.view(p53.addU32(2u).toDouble()));
+	t.asserteq(u64.view(9007199254740996.0d), u64.view(p53.addU32(3u).toDouble())); // tie to odd -> up
+
+	// Exact double overflow tie: 2^1024 - 2^970 rounds to +inf; minus 1 stays D_max.
+	var ovTie = BigUints.ONE.shl(1024).sub(BigUints.ONE.shl(970));
+	t.asserteq(0x7FF0000000000000uL, u64.view(ovTie.toDouble()));
+	t.asserteq(0x7FEFFFFFFFFFFFFFuL, u64.view(ovTie.sub(BigUints.ONE).toDouble()));
+	t.asserteq(0xFFF0000000000000uL, u64.view(BigInt(true, ovTie).toDouble()));
+
+	// Exact BigRat <-> IEEE-754 double round-trips across subnormals, normals, and extremes.
+	var samples: Array<u64> = [
+		0uL, 1uL, 2uL, 0x000FFFFFFFFFFFFFuL, 0x0010000000000000uL,
+		u64.view(0.1d), u64.view(-1.0d / 3.0d), 0x7FEFFFFFFFFFFFFFuL
+	];
+	for (bits in samples) {
+		var d = double.view(bits), rr = BigRats.fromDouble(d);
+		t.assert(rr.0);
+		t.asserteq(bits, u64.view(rr.1.toDouble()));
+	}
+	t.assert(!BigRats.fromDouble(double.nan).0 && !BigRats.fromDouble(double.infinity).0);
+	t.assert(!BigInts.fromDoubleExact(1.5d).0 && BigInts.fromDoubleTrunc(-19.75d).1.eq(BigInts.fromInt(-19)));
+
+	// Subnormal halfway ties and max-subnormal -> min-normal carry on BigRat.
+	var d1075 = BigUints.ONE.shl(1075);
+	t.asserteq(0uL, u64.view(BigRat(BigInts.ONE, d1075).toDouble())); // 0.5 * minSub -> +0.0 (even)
+	t.asserteq(2uL, u64.view(BigRat(BigInts.fromInt(3), d1075).toDouble())); // 1.5 * minSub -> 2 * minSub (even)
+	var carryNorm = BigRat(BigInts.fromUint(BigUints.ONE.shl(53).sub(BigUints.ONE)), d1075);
+	t.asserteq(0x0010000000000000uL, u64.view(carryNorm.toDouble()));
+}

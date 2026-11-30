@@ -11,6 +11,16 @@ type BigInt(isNeg: bool, mag: BigUint) #unboxed {
 	def abs() -> BigInt { return BigInt(false, mag); }
 	def neg() -> BigInt { return BigInts.of(!isNeg, mag); }
 
+	def fitsI32() -> bool {
+		var b = mag.bitLen();
+		return b < 32 || (b == 32 && isNeg && mag.limbs[0] == 0x80000000u);
+	}
+	def fitsI64() -> bool {
+		var b = mag.bitLen();
+		return b < 64 || (b == 64 && isNeg && mag.limbs[0] == 0u && mag.limbs[1] == 0x80000000u);
+	}
+	def fitsU32() -> bool { return (!isNeg || mag.isZero()) && mag.fitsU32(); }
+	def fitsU64() -> bool { return (!isNeg || mag.isZero()) && mag.fitsU64(); }
 	def toI32() -> int {
 		var u = mag.toU32();
 		return int.view(if(isNeg, 0u - u, u));
@@ -19,6 +29,15 @@ type BigInt(isNeg: bool, mag: BigUint) #unboxed {
 		var u = mag.toU64();
 		return long.view(if(isNeg, 0uL - u, u));
 	}
+	def tryToI32() -> (bool, int) { return (fitsI32(), toI32()); }
+	def tryToI64() -> (bool, long) { return (fitsI64(), toI64()); }
+	def tryToU32() -> (bool, u32) { return (fitsU32(), mag.toU32()); }
+	def tryToU64() -> (bool, u64) { return (fitsU64(), mag.toU64()); }
+	def toDouble() -> double { return BigCodec.intToDouble(this); }
+	def toFloat() -> float { return BigCodec.intToFloat(this); }
+	def toTwosBytesLE() -> Array<byte> { return BigCodec.toTwosBytesLE(this); }
+	def toTwosBytesBE() -> Array<byte> { return BigCodec.toTwosBytesBE(this); }
+	def toSleb128() -> Array<byte> { return BigCodec.encodeSleb128(this); }
 	def cmp(b: BigInt) -> int {
 		var sa = signum(), sb = b.signum();
 		if (sa != sb) return if(sa < sb, -1, 1);
@@ -116,6 +135,7 @@ type BigInt(isNeg: bool, mag: BigUint) #unboxed {
 	def toString() -> string { return BigFmt.toDecSigned(this); }
 	def toRadix(base: int) -> string { return BigFmt.toRadixSigned(this, base); }
 	def toHex() -> string { return BigFmt.toHexSigned(this); }
+	def emit<R>(put: Range<byte> -> R) -> R { return BigFmt.emitInt(this, 10, put); }
 }
 
 component BigInts {
@@ -138,6 +158,11 @@ component BigInts {
 		if (v == 0) return ZERO;
 		return if(v < 0, BigInt(true, BigUints.fromU64(u64.view(0L - v))), BigInt(false, BigUints.fromU64(u64.view(v))));
 	}
+	def fromDoubleExact(v: double) -> (bool, BigInt) { return BigCodec.fromDoubleExact(v); }
+	def fromDoubleTrunc(v: double) -> (bool, BigInt) { return BigCodec.fromDoubleTrunc(v); }
+	def fromTwosBytesLE(b: Range<byte>) -> BigInt { return BigCodec.fromTwosBytesLE(b); }
+	def fromTwosBytesBE(b: Range<byte>) -> BigInt { return BigCodec.fromTwosBytesBE(b); }
+	def decodeSleb128(a: Range<byte>, pos: int) -> (int, BigInt) { return BigCodec.decodeSleb128(a, pos); }
 	def parseDec(s: Range<byte>, pos: int) -> (int, BigInt) { return BigFmt.parseDecimal(s, pos); }
 	def parseRadix(s: Range<byte>, pos: int, base: int) -> (int, BigInt) { return BigFmt.parseRadix(s, pos, base); }
 	def parse(s: Range<byte>, pos: int) -> (int, BigInt) { return BigFmt.parseAuto(s, pos); }

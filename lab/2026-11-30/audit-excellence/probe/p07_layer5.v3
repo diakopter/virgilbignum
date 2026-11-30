@@ -1,0 +1,63 @@
+// Probe p07: records exact empirical T(N), T(2N), and T(2N)/T(N) ratios across all 8 ScaleGate subsystems.
+
+def gateRand(words: int, seed: u32) -> BigUint {
+	var a = Array<u32>.new(words), x = seed;
+	for (i < words) { x ^= x << 13; x ^= x >> 17; x ^= x << 5; a[i] = x; }
+	if (words > 0 && a[words - 1] == 0) a[words - 1] = 0x80000001u;
+	return BigUints.canon(a);
+}
+
+def minUs(f: void -> int) -> int {
+	var best = 0x7FFFFFFF, sink = 0;
+	for (k < 3) {
+		var t0 = System.ticksUs();
+		sink ^= f();
+		var dt = System.ticksUs() - t0;
+		if (dt < 1) dt = 1;
+		if (dt < best) best = dt;
+	}
+	if (sink == 0x12345678) System.puti(sink);
+	return best;
+}
+
+def report(name: string, t1: int, t2: int) {
+	var pct = int.!((u64.!(t2) * 100uL) / u64.!(t1));
+	System.puts(name); System.puts(": t1="); System.puti(t1);
+	System.puts("us t2="); System.puti(t2);
+	System.puts("us pct="); System.puti(pct); System.ln();
+}
+
+def main(args: Array<string>) -> int {
+	var a1 = gateRand(2048, 0x11112222u), b1 = gateRand(2048, 0x33334444u);
+	var a2 = gateRand(4096, 0x55556666u), b2 = gateRand(4096, 0x77778888u);
+	report("mul_2048_4096w", minUs(fun => a1.mul(b1).wordLen()), minUs(fun => a2.mul(b2).wordLen()));
+
+	var u1 = gateRand(4096, 0x9999AAAAu), u2 = gateRand(8192, 0xBBBBCCCCu), us = gateRand(128, 0xDDDDEEEEu);
+	report("mul_unbal_4k_8k", minUs(fun => u1.mul(us).wordLen()), minUs(fun => u2.mul(us).wordLen()));
+
+	report("divRem_4k_8k", minUs(fun => a2.divRem(a1).1.wordLen()), minUs(fun => u2.divRem(a2).1.wordLen()));
+
+	var f1a = BigRootComb.fib(12001u), f1b = BigRootComb.fib(12000u);
+	var f2a = BigRootComb.fib(24001u), f2b = BigRootComb.fib(24000u);
+	report("hgcd_fib_12k_24k", minUs(fun => BigGcd.gcd(f1a, f1b).wordLen()), minUs(fun => BigGcd.gcd(f2a, f2b).wordLen()));
+	report("jacobi_fib_12k_24k",
+		minUs(fun => BigJacobi.kronecker(BigInts.fromUint(f1b), BigInts.fromUint(f1a))),
+		minUs(fun => BigJacobi.kronecker(BigInts.fromUint(f2b), BigInts.fromUint(f2a))));
+
+	var d1 = gateRand(1024, 0x13579BDFu), d2 = gateRand(2048, 0x2468ACE0u);
+	report("fmt_dec_1k_2kw",
+		minUs(fun => BigUints.parseDec(d1.toString(), 0).1.wordLen()),
+		minUs(fun => BigUints.parseDec(d2.toString(), 0).1.wordLen()));
+
+	var odd2 = a2.setBit(0);
+	report("inv2Adic_64k_128kb",
+		minUs(fun => Big2Adic.inv2Adic(odd2, 65536).1.wordLen()),
+		minUs(fun => Big2Adic.inv2Adic(odd2, 131072).1.wordLen()));
+
+	var ppO1 = BigUints.fromU32(3u).shl(4096).addU32(1u), ppO2 = BigUints.fromU32(3u).shl(8192).addU32(1u);
+	report("perfectPower_odd_4k_8k",
+		minUs(fun => if(BigRootComb.perfectPower(ppO1).0, 1, 0)),
+		minUs(fun => if(BigRootComb.perfectPower(ppO2).0, 1, 0)));
+
+	return 0;
+}

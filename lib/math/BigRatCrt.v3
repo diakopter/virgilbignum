@@ -61,6 +61,9 @@ type BigRat(num: BigInt, den: BigUint) #unboxed {
 	}
 	def floor() -> BigInt { return num.divMod(BigInts.fromUint(d())).0; }
 	def ceil() -> BigInt { return neg().floor().neg(); }
+	def toDouble() -> double { return BigCodec.ratToDouble(this); }
+	def toFloat() -> float { return BigCodec.ratToFloat(this); }
+	def emit<R>(put: Range<byte> -> R) -> R { return put(toString()); }
 	def toString() -> string {
 		var ns = num.toString(), da = d();
 		if (da.isOne()) return ns;
@@ -78,6 +81,8 @@ component BigRats {
 
 	def fromBigInt(n: BigInt) -> BigRat { return BigRat(n, BigUints.ONE); }
 	def fromInt(n: int) -> BigRat { return BigRat(BigInts.fromInt(n), BigUints.ONE); }
+	def fromDouble(v: double) -> (bool, BigRat) { return BigCodec.ratFromDouble(v); }
+	def fromFloat(v: float) -> (bool, BigRat) { return BigCodec.ratFromFloat(v); }
 	def make(n: BigInt, d: BigInt) -> BigRat {
 		if (d.isZero()) return BigRat(BigInts.ZERO, BigUints.fromU32(1u / u32.!(d.signum())));
 		if (n.isZero()) return ZERO;

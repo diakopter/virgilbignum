@@ -66,18 +66,34 @@ component BigFmt {
 		if (x.isNeg) { out[pos] = '-'; return 1 + renderPosRadix(x.mag, 10, out, pos + 1); }
 		return renderPosRadix(x.mag, 10, out, pos);
 	}
+	def maxChars(bitLen: int, base: int) -> int {
+		return if(base >= 10, int.!((u64.!(bitLen) * 1234uL) >> 12) + 3, bitLen + 3);
+	}
+	def emitUint<R>(x: BigUint, base: int, put: Range<byte> -> R) -> R {
+		var sh = pow2Shift(base);
+		if (sh > 0) return put(renderPow2(x, false, 0, sh));
+		var buf = Array<byte>.new(maxChars(x.bitLen(), base)), n = renderPosRadix(x, base, buf, 0);
+		return put(buf[0 ... n]);
+	}
+	def emitInt<R>(x: BigInt, base: int, put: Range<byte> -> R) -> R {
+		var sh = pow2Shift(base);
+		if (sh > 0) return put(renderPow2(x.mag, x.isNeg && !x.mag.isZero(), 0, sh));
+		var buf = Array<byte>.new(maxChars(x.mag.bitLen(), base)), p = 0;
+		if (x.isNeg && !x.mag.isZero()) buf[p++] = '-';
+		p += renderPosRadix(x.mag, base, buf, p);
+		return put(buf[0 ... p]);
+	}
 	def toRadix(x: BigUint, base: int) -> string {
 		var sh = pow2Shift(base);
 		if (sh > 0) return renderPow2(x, false, 0, sh);
-		var cap = if(base >= 10, int.!((u64.!(x.bitLen()) * 1234uL) >> 12) + 2, x.bitLen() + 2);
-		var buf = Array<byte>.new(cap), n = renderPosRadix(x, base, buf, 0);
+		var buf = Array<byte>.new(maxChars(x.bitLen(), base)), n = renderPosRadix(x, base, buf, 0);
 		return copySlice(buf[0 ... n]);
 	}
 	def toRadixSigned(x: BigInt, base: int) -> string {
 		var sh = pow2Shift(base);
-		if (sh > 0) return renderPow2(x.mag, x.isNeg, 0, sh);
-		var cap = if(base >= 10, int.!((u64.!(x.mag.bitLen()) * 1234uL) >> 12) + 3, x.mag.bitLen() + 3), buf = Array<byte>.new(cap), p = 0;
-		if (x.isNeg) buf[p++] = '-';
+		if (sh > 0) return renderPow2(x.mag, x.isNeg && !x.mag.isZero(), 0, sh);
+		var buf = Array<byte>.new(maxChars(x.mag.bitLen(), base)), p = 0;
+		if (x.isNeg && !x.mag.isZero()) buf[p++] = '-';
 		p += renderPosRadix(x.mag, base, buf, p);
 		return copySlice(buf[0 ... p]);
 	}

@@ -18,6 +18,8 @@ type BigUint(limbs: Array<u32>) #unboxed {
 		var w = idx >> 5;
 		return if(idx < 0 || limbs == null || w >= limbs.length, 0, u1.view((limbs[w] >> u5.view(idx)) & 1u));
 	}
+	def fitsU32() -> bool { return wordLen() <= 1; }
+	def fitsU64() -> bool { return wordLen() <= 2; }
 	def toU32() -> u32 { return if(wordLen() == 0, 0u, limbs[0]); }
 	def toU64() -> u64 {
 		var w = wordLen();
@@ -25,16 +27,14 @@ type BigUint(limbs: Array<u32>) #unboxed {
 		var lo = u64.!(limbs[0]);
 		return if(w == 1, lo, lo | (u64.!(limbs[1]) << 32));
 	}
-	def writeBytesLE(out: Range<byte>) {
-		var w = wordLen();
-		for (i < out.length) { var k = i >> 2; out[i] = if(k < w, byte.view(limbs[k] >> u5.view((i & 3) << 3)), 0); }
-	}
-	def toBytesLE() -> Array<byte> { var out = Array<byte>.new((bitLen() + 7) >> 3); writeBytesLE(out); return out; }
-	def toBytesBE() -> Array<byte> {
-		var n = (bitLen() + 7) >> 3, out = Array<byte>.new(n), w = wordLen();
-		for (i < n) { var le = n - 1 - i, k = le >> 2; out[i] = if(k < w, byte.view(limbs[k] >> u5.view((le & 3) << 3)), 0); }
-		return out;
-	}
+	def tryToU32() -> (bool, u32) { return (fitsU32(), toU32()); }
+	def tryToU64() -> (bool, u64) { return (fitsU64(), toU64()); }
+	def toDouble() -> double { return BigCodec.uintToDouble(this); }
+	def toFloat() -> float { return BigCodec.uintToFloat(this); }
+	def writeBytesLE(out: Range<byte>) { BigCodec.writeBytesLE(this, out); }
+	def toBytesLE() -> Array<byte> { return BigCodec.toBytesLE(this); }
+	def toBytesBE() -> Array<byte> { return BigCodec.toBytesBE(this); }
+	def toUleb128() -> Array<byte> { return BigCodec.encodeUleb128(this); }
 	def cmp(b: BigUint) -> int { return BigUints.cmpRange(limbs, wordLen(), b.limbs, b.wordLen()); }
 	def eq(b: BigUint) -> bool { return cmp(b) == 0; }
 	def hash() -> int {
@@ -120,6 +120,7 @@ type BigUint(limbs: Array<u32>) #unboxed {
 	def lcm(b: BigUint) -> BigUint { return BigGcd.lcm(this, b); }
 	def toString() -> string { return BigFmt.toDec(this); }
 	def toHex() -> string { return BigFmt.toHex(this); }
+	def emit<R>(put: Range<byte> -> R) -> R { return BigFmt.emitUint(this, 10, put); }
 }
 
 component BigUints {
@@ -146,18 +147,9 @@ component BigUints {
 		var lo = u32.view(v), hi = u32.view(v >> 32);
 		return if(hi == 0, BigUint([lo]), BigUint([lo, hi]));
 	}
-	def fromBytesLE(b: Range<byte>) -> BigUint {
-		if (b.length == 0) return ZERO;
-		var r = Array<u32>.new((b.length + 3) >> 2);
-		for (i < b.length) r[i >> 2] |= u32.!(b[i]) << u5.view((i & 3) << 3);
-		return canon(r);
-	}
-	def fromBytesBE(b: Range<byte>) -> BigUint {
-		if (b.length == 0) return ZERO;
-		var r = Array<u32>.new((b.length + 3) >> 2);
-		for (i < b.length) { var le = b.length - 1 - i; r[le >> 2] |= u32.!(b[i]) << u5.view((le & 3) << 3); }
-		return canon(r);
-	}
+	def fromBytesLE(b: Range<byte>) -> BigUint { return BigCodec.fromBytesLE(b); }
+	def fromBytesBE(b: Range<byte>) -> BigUint { return BigCodec.fromBytesBE(b); }
+	def decodeUleb128(a: Range<byte>, pos: int) -> (int, BigUint) { return BigCodec.decodeUleb128(a, pos); }
 	def bitLen32(v: u32) -> int {
 		if (v == 0) return 0;
 		var r = 1;

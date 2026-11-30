@@ -17,29 +17,29 @@ base_srcs=(
     "$root"/lib/math/*.v3
 )
 core_tests=("$dir"/BigUintTest.v3 "$dir"/BigIntTest.v3)
-ext_tests=("$dir"/BigExtTest.v3 "$dir"/BigTheoryTest.v3 "$dir"/BigKernelTest.v3)
+ext_tests=("$dir"/BigExtTest.v3 "$dir"/BigTheoryTest.v3 "$dir"/BigKernelTest.v3 "$dir"/BigFuzzTest.v3)
 all_srcs=("${base_srcs[@]}" "${core_tests[@]}" "${ext_tests[@]}")
 
 timeout 2s v3i "${base_srcs[@]}" "${core_tests[@]}" -fatal >/dev/null
 for tf in "${ext_tests[@]}"; do
     timeout 2s v3i "${base_srcs[@]}" "$tf" -fatal >/dev/null
 done
-printf 'v3i        17/17 Big* tests ok\n'
+printf 'v3i        20/20 Big* tests ok\n'
 
 timeout 2s v3i -ra "${base_srcs[@]}" "${core_tests[@]}" -fatal >/dev/null
 for tf in "${ext_tests[@]}"; do
     timeout 2s v3i -ra "${base_srcs[@]}" "$tf" -fatal >/dev/null
 done
-printf 'v3i -ra    17/17 Big* tests ok\n'
+printf 'v3i -ra    20/20 Big* tests ok\n'
 
 timeout 2s v3c-x86-64-linux -heap-size=256m -program-name=BigIntLibTests -output="$build" "${all_srcs[@]}"
 timeout 2s "$build/BigIntLibTests" -fatal
-printf 'x86-64     17/17 Big* tests ok\n'
+printf 'x86-64     20/20 Big* tests ok\n'
 
 if command -v java >/dev/null 2>&1; then
     timeout 5s v3c-jar -program-name=BigIntJvmTests -output="$build" "${all_srcs[@]}"
     timeout 2s java -jar "$build/BigIntJvmTests.jar" -fatal >/dev/null
-    printf 'jvm        17/17 Big* tests ok\n'
+    printf 'jvm        20/20 Big* tests ok\n'
 fi
 
 # Verify full upstream drop-in co-compilation with ALL virgil/lib and virgil/test/lib modules:
@@ -68,3 +68,8 @@ for m in 0 1 2 3 4 5 6 7 8 9; do
     fi
 done
 printf 'div-zero   10/10 v3i+x86-64 ok\n'
+
+# Verify empirical sub-quadratic doubling-ratio gates across core kernels:
+timeout 2s v3c-x86-64-linux -heap-size=512m -program-name=ScaleGate -output="$build" "$root"/lib/math/*.v3 "$dir"/ScaleGate.v3
+timeout 2s "$build/ScaleGate"
+printf 'scale-gate 8/8  sub-quad    ok\n'

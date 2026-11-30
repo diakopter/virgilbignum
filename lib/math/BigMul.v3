@@ -5,7 +5,9 @@
 // unbalanced slicing, Montgomery NTT, Schönhage-Strassen (1971) FFT, plus Mulders (2000) mulLow and mulMid.
 component BigMul {
 	def addAt(acc: Array<u32>, term: Range<u32>, off: int) {
-		var wt = BigUints.wordLenRange(term), c = 0uL;
+		var wt = BigUints.wordLenRange(term);
+		if (wt == 0) return;
+		var c = 0uL;
 		for (i < wt) { var s = u64.!(acc[i + off]) + u64.!(term[i]) + c; acc[i + off] = u32.view(s); c = s >> 32; }
 		for (k = off + wt; c != 0 && k < acc.length; k++) { var s = u64.!(acc[k]) + c; acc[k] = u32.view(s); c = s >> 32; }
 	}
@@ -37,20 +39,20 @@ component BigMul {
 		}
 	}
 	// Zero-recursive-allocation Karatsuba into preallocated output and scratch slices.
-	private def karaInto(a: Range<u32>, wa: int, b: Range<u32>, wb: int, out: Range<u32>, scr: Range<u32>) {
+	private def karaInto(a: Range<u32>, wa: int, b: Range<u32>, wb: int, leafMax: int, out: Range<u32>, scr: Range<u32>) {
 		var tot = wa + wb;
 		if (wa == 0 || wb == 0) { for (i < tot) out[i] = 0u; return; }
 		var n = if(wa > wb, wa, wb);
-		if (n <= 12 || wa == 1 || wb == 1) { schoolInto(a, wa, b, wb, out); return; }
+		if (n <= leafMax || wa == 1 || wb == 1) { schoolInto(a, wa, b, wb, out); return; }
 		var m = n >> 1, la = if(wa < m, wa, m), lb = if(wb < m, wb, m);
 		var ha = if(wa > m, wa - m, 0), hb = if(wb > m, wb - m, 0);
 		for (i < tot) out[i] = 0u;
 		var wa0 = BigUints.wordLenRange(a[0 ... la]), wb0 = BigUints.wordLenRange(b[0 ... lb]);
 		var z0Len = wa0 + wb0;
-		if (z0Len > 0) karaInto(a[0 ... wa0], wa0, b[0 ... wb0], wb0, out[0 ... z0Len], scr);
+		if (z0Len > 0) karaInto(a[0 ... wa0], wa0, b[0 ... wb0], wb0, leafMax, out[0 ... z0Len], scr);
 		var wa1 = if(ha > 0, BigUints.wordLenRange(a[m ... wa]), 0), wb1 = if(hb > 0, BigUints.wordLenRange(b[m ... wb]), 0);
 		var z2Len = wa1 + wb1;
-		if (wa1 > 0 && wb1 > 0) karaInto(a[m ... m + wa1], wa1, b[m ... m + wb1], wb1, out[(m << 1) ... (m << 1) + z2Len], scr);
+		if (wa1 > 0 && wb1 > 0) karaInto(a[m ... m + wa1], wa1, b[m ... m + wb1], wb1, leafMax, out[(m << 1) ... (m << 1) + z2Len], scr);
 		var saMax = (if(wa0 > wa1, wa0, wa1)) + 1, sbMax = (if(wb0 > wb1, wb0, wb1)) + 1;
 		var sa = scr[0 ... saMax], sb = scr[saMax ... saMax + sbMax];
 		var c = 0uL;
@@ -61,7 +63,7 @@ component BigMul {
 		var wsa = BigUints.wordLenRange(sa), wsb = BigUints.wordLenRange(sb), p1Len = wsa + wsb;
 		if (p1Len == 0) return;
 		var pOff = saMax + sbMax, p1 = scr[pOff ... pOff + p1Len], remScr = scr[pOff + p1Len ... scr.length];
-		karaInto(sa, wsa, sb, wsb, p1, remScr);
+		karaInto(sa, wsa, sb, wsb, leafMax, p1, remScr);
 		if (z0Len > 0) subAtRange(p1, out[0 ... z0Len], BigUints.wordLenRange(out[0 ... z0Len]));
 		if (wa1 > 0 && wb1 > 0) {
 			var z2Slice = out[(m << 1) ... (m << 1) + z2Len];
@@ -136,7 +138,7 @@ component BigMul {
 		if (wb >= wa * 2) return mulSliced(b, wb, a, wa);
 		if (n >= 36) return toom3(a, wa, b, wb, false);
 		var out = Array<u32>.new(wa + wb + 1), scr = Array<u32>.new(n * 6 + 32);
-		karaInto(a, wa, b, wb, out, scr);
+		karaInto(a, wa, b, wb, 12, out, scr);
 		return out;
 	}
 	def sqRange(a: Range<u32>, wa: int) -> Array<u32> {
@@ -146,17 +148,17 @@ component BigMul {
 		if (wa >= 96) return BigNtt.sqRange(a, wa);
 		if (wa >= 36) return toom3(a, wa, a, wa, true);
 		var out = Array<u32>.new((wa << 1) + 1), scr = Array<u32>.new(wa * 6 + 32);
-		karaInto(a, wa, a, wa, out, scr);
+		karaInto(a, wa, a, wa, 12, out, scr);
 		return out;
 	}
 	// Mulders (2000) exact low short product: computes (a * b) mod 2^{32 * kWords}.
-	def mulLow(a: Range<u32>, wa: int, b: Range<u32>, wb: int, kWords: int) -> Array<u32> {
+	def mulLowWith(a: Range<u32>, wa: int, b: Range<u32>, wb: int, kWords: int, baseMax: int) -> Array<u32> {
 		if (kWords <= 0) return BigUints.NO_LIMBS;
 		var la = if(wa < kWords, wa, kWords), lb = if(wb < kWords, wb, kWords);
 		la = BigUints.wordLenRange(a[0 ... la]); lb = BigUints.wordLenRange(b[0 ... lb]);
 		if (la == 0 || lb == 0) return BigUints.NO_LIMBS;
 		if (la + lb <= kWords) return mulRange(a, la, b, lb);
-		if (kWords <= 20 || la == 1 || lb == 1) {
+		if (kWords <= baseMax || la == 1 || lb == 1) {
 			var r = Array<u32>.new(kWords);
 			for (i < la) {
 				var c = 0uL, av = u64.!(a[i]), lim = if(lb < kWords - i, lb, kWords - i);
@@ -169,13 +171,39 @@ component BigMul {
 			var beta = (kWords * 11) >> 4, rem = kWords - beta, r = Array<u32>.new(kWords);
 			var la0 = if(la < beta, la, beta), lb0 = if(lb < beta, lb, beta);
 			addAtClamped(r, mulRange(a, la0, b, lb0), 0, kWords);
-			if (lb > beta) addAtClamped(r, mulLow(a, if(la < rem, la, rem), b[beta ... lb], lb - beta, rem), beta, kWords);
-			if (la > beta) addAtClamped(r, mulLow(a[beta ... la], la - beta, b, if(lb < rem, lb, rem), rem), beta, kWords);
+			if (lb > beta) addAtClamped(r, mulLowWith(a, if(la < rem, la, rem), b[beta ... lb], lb - beta, rem, baseMax), beta, kWords);
+			if (la > beta) addAtClamped(r, mulLowWith(a[beta ... la], la - beta, b, if(lb < rem, lb, rem), rem, baseMax), beta, kWords);
 			return r;
 		}
 		var full = mulRange(a, la, b, lb), out = Array<u32>.new(kWords), fl = if(full.length < kWords, full.length, kWords);
 		for (i < fl) out[i] = full[i];
 		return out;
+	}
+	def mulLow(a: Range<u32>, wa: int, b: Range<u32>, wb: int, kWords: int) -> Array<u32> {
+		return mulLowWith(a, wa, b, wb, kWords, 20);
+	}
+	def schoolMul(a: BigUint, b: BigUint) -> BigUint {
+		var wa = a.wordLen(), wb = b.wordLen();
+		if (wa == 0 || wb == 0) return BigUints.ZERO;
+		var out = Array<u32>.new(wa + wb);
+		schoolInto(a.limbs, wa, b.limbs, wb, out);
+		return BigUints.canon(out);
+	}
+	def karaMulTier(a: BigUint, b: BigUint, leafMax: int) -> BigUint {
+		var wa = a.wordLen(), wb = b.wordLen();
+		if (wa == 0 || wb == 0) return BigUints.ZERO;
+		var n = if(wa > wb, wa, wb), out = Array<u32>.new(wa + wb + 1), scr = Array<u32>.new(n * 8 + 64);
+		karaInto(a.limbs, wa, b.limbs, wb, if(leafMax < 1, 1, leafMax), out, scr);
+		return BigUints.canon(out);
+	}
+	def toom3Mul(a: BigUint, b: BigUint) -> BigUint {
+		var wa = a.wordLen(), wb = b.wordLen();
+		if (wa == 0 || wb == 0) return BigUints.ZERO;
+		return BigUints.canon(toom3(a.limbs, wa, b.limbs, wb, false));
+	}
+	def toom3Sq(a: BigUint) -> BigUint {
+		var wa = a.wordLen();
+		return if(wa == 0, BigUints.ZERO, BigUints.canon(toom3(a.limbs, wa, a.limbs, wa, true)));
 	}
 	// Exact middle product ((a * b) >> (32 * loWord)) mod 2^{32 * width}.
 	def mulMid(a: BigUint, b: BigUint, loWord: int, width: int) -> BigUint {
