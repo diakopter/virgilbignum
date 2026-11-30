@@ -37,6 +37,11 @@ type BigUint(limbs: Array<u32>) #unboxed {
 	}
 	def cmp(b: BigUint) -> int { return BigUints.cmpRange(limbs, wordLen(), b.limbs, b.wordLen()); }
 	def eq(b: BigUint) -> bool { return cmp(b) == 0; }
+	def hash() -> int {
+		var w = wordLen(), h = 0x811C9DC5u;
+		for (i < w) h = (h ^ limbs[i]) * 0x01000193u;
+		return int.view(h);
+	}
 	def min(b: BigUint) -> BigUint { return if(cmp(b) <= 0, this, b); }
 	def max(b: BigUint) -> BigUint { return if(cmp(b) >= 0, this, b); }
 
@@ -49,20 +54,8 @@ type BigUint(limbs: Array<u32>) #unboxed {
 		for (i < n) r[i] = limbs[i] & b.limbs[i];
 		return BigUints.canon(r);
 	}
-	def bitOr(b: BigUint) -> BigUint {
-		var wa = wordLen(), wb = b.wordLen(), n = if(wa > wb, wa, wb);
-		if (n == 0) return BigUints.ZERO;
-		var r = Array<u32>.new(n);
-		for (i < n) r[i] = (if(i < wa, limbs[i], 0u)) | (if(i < wb, b.limbs[i], 0u));
-		return BigUints.canon(r);
-	}
-	def bitXor(b: BigUint) -> BigUint {
-		var wa = wordLen(), wb = b.wordLen(), n = if(wa > wb, wa, wb);
-		if (n == 0) return BigUints.ZERO;
-		var r = Array<u32>.new(n);
-		for (i < n) r[i] = (if(i < wa, limbs[i], 0u)) ^ (if(i < wb, b.limbs[i], 0u));
-		return BigUints.canon(r);
-	}
+	def bitOr(b: BigUint) -> BigUint { return BigUints.bitZip(limbs, wordLen(), b.limbs, b.wordLen(), false); }
+	def bitXor(b: BigUint) -> BigUint { return BigUints.bitZip(limbs, wordLen(), b.limbs, b.wordLen(), true); }
 	def bitAndNot(b: BigUint) -> BigUint {
 		var wa = wordLen(), wb = b.wordLen();
 		if (wa == 0) return BigUints.ZERO;
@@ -96,6 +89,12 @@ type BigUint(limbs: Array<u32>) #unboxed {
 		return if(c > 0, (false, BigUints.subRange(limbs, wa, b.limbs, wb)), (true, BigUints.subRange(b.limbs, wb, limbs, wa)));
 	}
 	def mulU32(m: u32) -> BigUint { return if(m == 1u, this, BigUints.mulU32Range(limbs, wordLen(), m)); }
+	def remU32(d: u32) -> u32 {
+		if (d == 0) return 1u / d;
+		var wa = wordLen(), rem = 0uL, dv = u64.!(d);
+		for (i = wa - 1; i >= 0; i--) rem = ((rem << 32) | u64.!(limbs[i])) % dv;
+		return u32.view(rem);
+	}
 	def divRemU32(d: u32) -> (BigUint, u32) {
 		if (d == 0) return (BigUints.ZERO, 1u / d);
 		var wa = wordLen();
@@ -104,8 +103,8 @@ type BigUint(limbs: Array<u32>) #unboxed {
 		for (i = wa - 1; i >= 0; i--) { var cur = (rem << 32) | u64.!(limbs[i]); q[i] = u32.view(cur / dv); rem = cur % dv; }
 		return (BigUints.canon(q), u32.view(rem));
 	}
-	def mul(b: BigUint) -> BigUint { return BigUints.canon(BigDivMod.karaMul(limbs, wordLen(), b.limbs, b.wordLen())); }
-	def sq() -> BigUint { return BigUints.canon(BigDivMod.karaSq(limbs, wordLen())); }
+	def mul(b: BigUint) -> BigUint { return BigUints.canon(BigMul.mulRange(limbs, wordLen(), b.limbs, b.wordLen())); }
+	def sq() -> BigUint { return BigUints.canon(BigMul.sqRange(limbs, wordLen())); }
 	def pow(exp: u32) -> BigUint {
 		if (exp == 0 || isOne()) return BigUints.ONE;
 		if (isZero()) return BigUints.ZERO;
@@ -115,7 +114,7 @@ type BigUint(limbs: Array<u32>) #unboxed {
 	}
 	def isqrt() -> BigUint { return BigDivMod.isqrt(this); }
 	def divRem(d: BigUint) -> (BigUint, BigUint) { return BigDivMod.divRem(this, d); }
-	def div(d: BigUint) -> BigUint { return BigDivMod.divRem(this, d).0; }
+	def div(d: BigUint) -> BigUint { return BigDivMod.divOnly(this, d); }
 	def rem(d: BigUint) -> BigUint { return BigDivMod.divRem(this, d).1; }
 	def gcd(b: BigUint) -> BigUint { return BigGcd.gcd(this, b); }
 	def lcm(b: BigUint) -> BigUint { return BigGcd.lcm(this, b); }
@@ -134,9 +133,7 @@ component BigUints {
 	def canon(a: Array<u32>) -> BigUint {
 		if (a == null) return ZERO;
 		var w = wordLenRange(a);
-		if (w == 0) return ZERO;
-		if (w == a.length) return BigUint(a);
-		var r = Array<u32>.new(w); for (i < w) r[i] = a[i]; return BigUint(r);
+		return if(w == 0, ZERO, if(w == a.length, BigUint(a), fromLimbs(a[0 ... w])));
 	}
 	def fromLimbs(a: Range<u32>) -> BigUint {
 		var w = wordLenRange(a);
@@ -191,6 +188,13 @@ component BigUints {
 		for (i = wa - 1; i >= 0; i--) if (a[i] != b[i]) return if(a[i] < b[i], -1, 1);
 		return 0;
 	}
+	def bitZip(a: Range<u32>, wa: int, b: Range<u32>, wb: int, isXor: bool) -> BigUint {
+		var n = if(wa > wb, wa, wb);
+		if (n == 0) return ZERO;
+		var r = Array<u32>.new(n);
+		for (i < n) { var u = if(i < wa, a[i], 0u), v = if(i < wb, b[i], 0u); r[i] = if(isXor, u ^ v, u | v); }
+		return canon(r);
+	}
 	def addRange(a: Range<u32>, wa: int, b: Range<u32>, wb: int) -> BigUint {
 		if (wa == 0 && wb == 0) return ZERO;
 		var n = if(wa > wb, wa, wb), r = Array<u32>.new(n + 1), c = 0uL;
@@ -216,18 +220,22 @@ component BigUints {
 		return canon(r);
 	}
 	def shlRange(a: Range<u32>, wa: int, s: int) -> BigUint {
-		if (s < 0) return shrRange(a, wa, 0 - s);
-		if (wa == 0) return ZERO;
-		var ws = s >> 5, bs = s & 31, r = Array<u32>.new(wa + ws + (if(bs == 0, 0, 1)));
+		return if(s < 0, shrMag(a, wa, u32.view(0 - s)), shlMag(a, wa, u32.!(s)));
+	}
+	def shrRange(a: Range<u32>, wa: int, s: int) -> BigUint {
+		return if(s < 0, shlMag(a, wa, u32.view(0 - s)), shrMag(a, wa, u32.!(s)));
+	}
+	def shlMag(a: Range<u32>, wa: int, s: u32) -> BigUint {
+		if (wa == 0 || s == 0) return if(wa == 0, ZERO, fromLimbs(a[0 ... wa]));
+		var ws = int.!(s >> 5), bs = int.!(s & 31u), r = Array<u32>.new(wa + ws + (if(bs == 0, 0, 1)));
 		if (bs == 0) { for (i < wa) r[i + ws] = a[i]; return canon(r); }
 		var carry = 0u, sh = u5.view(bs), rsh = u5.view(32 - bs);
 		for (i < wa) { var v = a[i]; r[i + ws] = (v << sh) | carry; carry = v >> rsh; }
 		r[wa + ws] = carry;
 		return canon(r);
 	}
-	def shrRange(a: Range<u32>, wa: int, s: int) -> BigUint {
-		if (s < 0) return shlRange(a, wa, 0 - s);
-		var ws = s >> 5, bs = s & 31;
+	def shrMag(a: Range<u32>, wa: int, s: u32) -> BigUint {
+		var ws = int.!(s >> 5), bs = int.!(s & 31u);
 		if (wa <= ws) return ZERO;
 		var len = wa - ws, r = Array<u32>.new(len);
 		if (bs == 0) { for (i < len) r[i] = a[i + ws]; return canon(r); }

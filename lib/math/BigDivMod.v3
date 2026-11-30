@@ -65,43 +65,8 @@ class BigMod(modN: BigUint) {
 }
 
 component BigDivMod {
-	private def addAt(acc: Array<u32>, term: Array<u32>, off: int) {
-		var wt = BigUints.wordLenRange(term), c = 0uL;
-		for (i < wt) { var s = u64.!(acc[i + off]) + u64.!(term[i]) + c; acc[i + off] = u32.view(s); c = s >> 32; }
-		for (k = off + wt; c != 0 && k < acc.length; k++) { var s = u64.!(acc[k]) + c; acc[k] = u32.view(s); c = s >> 32; }
-	}
-	def karaMul(a: Range<u32>, wa: int, b: Range<u32>, wb: int) -> Array<u32> {
-		if (wa == 0 || wb == 0) return BigUints.NO_LIMBS;
-		if (wa >= 96 && wb >= 96 && wa + wb <= (1 << 21)) return BigNtt.mulRange(a, wa, b, wb);
-		var n = if(wa > wb, wa, wb);
-		if (n <= 8 || wa == 1 || wb == 1) {
-			var r = Array<u32>.new(wa + wb);
-			for (i < wa) {
-				var c = 0uL, av = u64.!(a[i]);
-				for (j < wb) { var s = u64.!(r[i + j]) + av * u64.!(b[j]) + c; r[i + j] = u32.view(s); c = s >> 32; }
-				r[i + wb] = u32.view(c);
-			}
-			return r;
-		}
-		var m = n >> 1, la = if(wa < m, wa, m), lb = if(wb < m, wb, m);
-		var a0 = a[0 ... la], a1: Range<u32> = if(wa > m, a[m ... wa], BigUints.NO_LIMBS), wa0 = BigUints.wordLenRange(a0), wa1 = BigUints.wordLenRange(a1);
-		var b0 = b[0 ... lb], b1: Range<u32> = if(wb > m, b[m ... wb], BigUints.NO_LIMBS), wb0 = BigUints.wordLenRange(b0), wb1 = BigUints.wordLenRange(b1);
-		var z0 = BigUints.canon(karaMul(a0, wa0, b0, wb0)), z2 = BigUints.canon(karaMul(a1, wa1, b1, wb1));
-		var z1 = BigUints.addRange(a0, wa0, a1, wa1).mul(BigUints.addRange(b0, wb0, b1, wb1)).sub(z0).sub(z2);
-		var out = Array<u32>.new(wa + wb + 1);
-		addAt(out, z0.limbs, 0); addAt(out, z1.limbs, m); addAt(out, z2.limbs, m << 1);
-		return out;
-	}
-	def karaSq(a: Range<u32>, wa: int) -> Array<u32> {
-		if (wa <= 8) return karaMul(a, wa, a, wa);
-		if (wa >= 96 && wa <= (1 << 20)) return BigNtt.sqRange(a, wa);
-		var m = wa >> 1, a0 = a[0 ... m], a1 = a[m ... wa], wa0 = BigUints.wordLenRange(a0), wa1 = BigUints.wordLenRange(a1);
-		var z0 = BigUints.canon(karaSq(a0, wa0)), z2 = BigUints.canon(karaSq(a1, wa1));
-		var z1 = BigUints.addRange(a0, wa0, a1, wa1).sq().sub(z0).sub(z2);
-		var out = Array<u32>.new((wa << 1) + 1);
-		addAt(out, z0.limbs, 0); addAt(out, z1.limbs, m); addAt(out, z2.limbs, m << 1);
-		return out;
-	}
+	def karaMul(a: Range<u32>, wa: int, b: Range<u32>, wb: int) -> Array<u32> { return BigMul.mulRange(a, wa, b, wb); }
+	def karaSq(a: Range<u32>, wa: int) -> Array<u32> { return BigMul.sqRange(a, wa); }
 	def usqrt64(v: u64) -> u32 {
 		if (v <= 1uL) return u32.!(v);
 		var hi = u32.view(v >> 32), b = if(hi != 0, 32 + BigUints.bitLen32(hi), BigUints.bitLen32(u32.view(v)));
@@ -125,7 +90,17 @@ component BigDivMod {
 		while (true) { var next = s2.add(s.shl(1).addU32(1u)); if (next.cmp(m) > 0) break; s2 = next; s = s.addU32(1u); }
 		return s;
 	}
-	def divRem(a: BigUint, d: BigUint) -> (BigUint, BigUint) {
+	// Truncated O(M(ba - bd)) reciprocal division when divisor bit-length bd exceeds quotient bit-length + 68.
+	private def divScaled(a: BigUint, d: BigUint, needRem: bool) -> (BigUint, BigUint) {
+		var ba = a.bitLen(), bd = d.bitLen(), delta = ba - bd, sh = bd - (delta + 34);
+		var aTop = a.shr(sh), d0 = d.shr(sh), d1 = d0.addU32(1u);
+		var qr = BigMod.new(d1).divRem(aTop), qHat = qr.0, rTop = qr.1;
+		if (!needRem && rTop.add(qHat).addU32(1u).cmp(d0) <= 0) return (qHat, BigUints.ZERO);
+		var r = a.sub(qHat.mul(d));
+		if (r.cmp(d) >= 0) { r = r.sub(d); qHat = qHat.addU32(1u); }
+		return (qHat, r);
+	}
+	private def divCore(a: BigUint, d: BigUint, needRem: bool) -> (BigUint, BigUint) {
 		var wd = d.wordLen();
 		if (wd == 0) return (BigUints.ZERO, BigUints.fromU32(1u / u32.!(wd)));
 		var c = a.cmp(d);
@@ -133,12 +108,16 @@ component BigDivMod {
 		if (c == 0) return (BigUints.ONE, BigUints.ZERO);
 		if (wd == 1) { var qr = a.divRemU32(d.limbs[0]); return (qr.0, BigUints.fromU32(qr.1)); }
 		if (a.wordLen() <= 2) { var av = a.toU64(), dv = d.toU64(); return (BigUints.fromU64(av / dv), BigUints.fromU64(av % dv)); }
-		if (a.bitLen() - d.bitLen() <= 30) {
-			var sh = d.bitLen() - 33, qHat = u32.!(a.shr(sh).toU64() / (d.shr(sh).toU64() + 1uL));
+		var ba = a.bitLen(), bd = d.bitLen(), delta = ba - bd;
+		if (delta <= 30) {
+			var sh = bd - 33, qHat = u32.!(a.shr(sh).toU64() / (d.shr(sh).toU64() + 1uL));
 			var r = a.sub(d.mulU32(qHat));
 			if (r.cmp(d) >= 0) { r = r.sub(d); qHat++; }
 			return (BigUints.fromU32(qHat), r);
 		}
+		if (bd > delta + 68) return divScaled(a, d, needRem);
 		return BigMod.new(d).divRem(a);
 	}
+	def divRem(a: BigUint, d: BigUint) -> (BigUint, BigUint) { return divCore(a, d, true); }
+	def divOnly(a: BigUint, d: BigUint) -> BigUint { return divCore(a, d, false).0; }
 }

@@ -1,8 +1,13 @@
 // Copyright 2026 Virgil authors. All rights reserved.
 // See LICENSE for details of Apache 2.0 license.
 
-// Sub-quadratic O(M(k)) 2-adic Hensel arithmetic (mod 2^k), Jebelean (1993) divExact, and Montgomery (1985) BigMont.
+// Sub-quadratic O(M(k)) 2-adic Hensel arithmetic (mod 2^k), Jebelean (1993) divExact, and Koç-Acar-Kaliski (1996) / Montgomery (1985) BigMont.
 component Big2Adic {
+	def negInv32(a: u32) -> u32 {
+		var x = 1u;
+		for (i < 5) x *= 2u - a * x;
+		return 0u - x;
+	}
 	def mod2k(x: BigUint, k: int) -> BigUint {
 		if (k <= 0 || x.isZero()) return BigUints.ZERO;
 		if (x.bitLen() <= k) return x;
@@ -19,7 +24,12 @@ component Big2Adic {
 		var ma = mod2k(a, k), mb = mod2k(b, k);
 		return if(ma.cmp(mb) >= 0, ma.sub(mb), mod2k(BigUints.ONE.shl(k).add(ma).sub(mb), k));
 	}
-	def mulMod2k(a: BigUint, b: BigUint, k: int) -> BigUint { return mod2k(mod2k(a, k).mul(mod2k(b, k)), k); }
+	def mulMod2k(a: BigUint, b: BigUint, k: int) -> BigUint {
+		if (k <= 0 || a.isZero() || b.isZero()) return BigUints.ZERO;
+		var nw = (k + 31) >> 5, prod = BigMul.mulLow(a.limbs, a.wordLen(), b.limbs, b.wordLen(), nw);
+		if (prod.length == nw && (k & 31) != 0) prod[nw - 1] &= (1u << u5.view(k & 31)) - 1u;
+		return BigUints.canon(prod);
+	}
 	def powMod2k(base: BigUint, exp: u32, k: int) -> BigUint {
 		if (k <= 0) return BigUints.ZERO;
 		if (exp == 0) return BigUints.ONE;
@@ -27,6 +37,25 @@ component Big2Adic {
 		for (i = eb - 2; i >= 0; i--) {
 			acc = mulMod2k(acc, acc, k);
 			if (((exp >> u5.view(i)) & 1u) != 0) acc = mulMod2k(acc, b, k);
+		}
+		return acc;
+	}
+	def powMod2kBig(base: BigUint, exp: BigUint, k: int) -> BigUint {
+		if (k <= 0) return BigUints.ZERO;
+		if (exp.isZero()) return BigUints.ONE;
+		var b = mod2k(base, k);
+		if (b.isZero()) return BigUints.ZERO;
+		if (!b.isOdd()) {
+			var v = b.ctz();
+			if (exp.bitLen() > 30 || u64.!(exp.toU32()) * u64.!(v) >= u64.!(k)) return BigUints.ZERO;
+			return powMod2k(b, exp.toU32(), k);
+		}
+		var e = if(k >= 3, mod2k(exp, k - 2), mod2k(exp, 1));
+		if (e.isZero()) return BigUints.ONE;
+		var eb = e.bitLen(), acc = b;
+		for (i = eb - 2; i >= 0; i--) {
+			acc = mulMod2k(acc, acc, k);
+			if (e.bit(i) == 1) acc = mulMod2k(acc, b, k);
 		}
 		return acc;
 	}
@@ -84,7 +113,7 @@ component Big2Adic {
 		}
 		return (true, mulMod2k(a, powMod2k(y, r - 1u, k), k));
 	}
-	// Jebelean (1993) exact division a / d when d | a: O(M(W - D)) LSB-first 2-adic multiplication.
+	// Jebelean (1993) exact division a / d when d | a: O(M(W - D)) LSB-first 2-adic short multiplication.
 	def divExact(a: BigUint, d: BigUint) -> BigUint {
 		var wd = d.wordLen();
 		if (wd == 0) return BigUints.fromU32(1u / u32.!(wd));
@@ -95,42 +124,96 @@ component Big2Adic {
 		if (kq <= 0) return BigUints.ZERO;
 		return mulMod2k(a1, inv2Adic(d1, kq).1, kq);
 	}
+	def divExactChecked(a: BigUint, d: BigUint) -> (bool, BigUint) {
+		var wd = d.wordLen();
+		if (wd == 0) return (false, BigUints.fromU32(1u / u32.!(wd)));
+		if (a.isZero()) return (true, BigUints.ZERO);
+		if (a.cmp(d) < 0) return (false, BigUints.ZERO);
+		var v = d.ctz();
+		if (a.ctz() < v) return (false, BigUints.ZERO);
+		var a1 = a.shr(v), d1 = d.shr(v);
+		if (d1.isOne()) return (true, a1);
+		var kq = a1.bitLen() - d1.bitLen() + 1;
+		if (kq <= 0) return (false, BigUints.ZERO);
+		var q = mulMod2k(a1, inv2Adic(d1, kq).1, kq);
+		if (q.isZero()) return (false, BigUints.ZERO);
+		var qb = q.bitLen() + d1.bitLen(), ab = a1.bitLen();
+		if (ab < qb - 1 || ab > qb) return (false, BigUints.ZERO);
+		return if(q.mul(d1).eq(a1), (true, q), (false, BigUints.ZERO));
+	}
 }
 
-// Montgomery (1985) modular arithmetic for odd moduli N with radix R = 2^{32*wd} and O(M(L)) Hensel precomputation.
+// Montgomery (1985) modular arithmetic for odd moduli N: word-level CIOS (wd <= 32) + Mulders O(M(L)) REDC.
 class BigMont(modN: BigUint) {
 	def wd: int = modN.wordLen();
 	def rBits: int = wd * 32;
+	def np0: u32 = if(modN.isOdd(), Big2Adic.negInv32(modN.limbs[0]), 0u);
 	var nPrime: BigUint;
 	var r2: BigUint;
+	var oneBar: BigUint;
 
 	new() {
 		if (!modN.isOdd()) { var z = 1u / u32.!(if(wd == 0, 0, int.!(modN.toU32() & 1u))); }
-		nPrime = Big2Adic.subMod2k(BigUints.ZERO, Big2Adic.inv2Adic(modN, rBits).1, rBits);
-		r2 = BigMod.new(modN).mod(BigUints.ONE.shl(rBits * 2));
+		if (wd > 32) nPrime = Big2Adic.subMod2k(BigUints.ZERO, Big2Adic.inv2Adic(modN, rBits).1, rBits);
+		var m = BigMod.new(modN);
+		oneBar = m.mod(BigUints.ONE.shl(rBits));
+		r2 = m.sqMod(oneBar);
+	}
+	private def mulCios(aBar: BigUint, bBar: BigUint) -> BigUint {
+		var w = wd, t = Array<u32>.new(w + 2), wa = aBar.wordLen(), wb = bBar.wordLen(), nl = modN.limbs;
+		for (i < w) {
+			var ai = u64.!(if(i < wa, aBar.limbs[i], 0u)), c = 0uL;
+			for (j < w) {
+				var s = u64.!(t[j]) + ai * u64.!(if(j < wb, bBar.limbs[j], 0u)) + c;
+				t[j] = u32.view(s); c = s >> 32;
+			}
+			var sTop = u64.!(t[w]) + c; t[w] = u32.view(sTop); t[w + 1] = u32.view(sTop >> 32);
+			var m = t[0] * np0, c2 = (u64.!(t[0]) + u64.!(m) * u64.!(nl[0])) >> 32;
+			for (j = 1; j < w; j++) {
+				var s = u64.!(t[j]) + u64.!(m) * u64.!(nl[j]) + c2;
+				t[j - 1] = u32.view(s); c2 = s >> 32;
+			}
+			var sEnd = u64.!(t[w]) + c2; t[w - 1] = u32.view(sEnd); t[w] = t[w + 1] + u32.view(sEnd >> 32); t[w + 1] = 0u;
+		}
+		if (t[w] != 0 || BigUints.cmpRange(t[0 ... w], w, nl, w) >= 0) {
+			var borrow = 0L;
+			for (j < w) {
+				var d = long.!(t[j]) - long.!(nl[j]) - borrow;
+				if (d < 0) { d += 4294967296L; borrow = 1; } else { borrow = 0; }
+				t[j] = u32.view(d);
+			}
+		}
+		return BigUints.fromLimbs(t[0 ... w]);
 	}
 	def redc(t: BigUint) -> BigUint {
+		if (wd <= 32) {
+			var lo = Big2Adic.mod2k(t, rBits), hi = t.shr(rBits);
+			return addMont(mulCios(lo, BigUints.ONE), if(hi.cmp(modN) >= 0, hi.rem(modN), hi));
+		}
 		var m = Big2Adic.mulMod2k(t, nPrime, rBits);
 		var u = t.add(m.mul(modN)).shr(rBits);
 		return if(u.cmp(modN) >= 0, u.sub(modN), u);
 	}
 	def toMont(a: BigUint) -> BigUint {
 		var a0 = if(a.cmp(modN) >= 0, a.rem(modN), a);
-		return redc(a0.mul(r2));
+		return mulMont(a0, r2);
 	}
-	def fromMont(aBar: BigUint) -> BigUint { return redc(aBar); }
-	def mulMont(aBar: BigUint, bBar: BigUint) -> BigUint { return redc(aBar.mul(bBar)); }
-	def sqMont(aBar: BigUint) -> BigUint { return redc(aBar.sq()); }
+	def fromMont(aBar: BigUint) -> BigUint {
+		return if(wd <= 32, mulCios(aBar, BigUints.ONE), redc(aBar));
+	}
+	def addMont(aBar: BigUint, bBar: BigUint) -> BigUint {
+		var s = aBar.add(bBar);
+		return if(s.cmp(modN) >= 0, s.sub(modN), s);
+	}
+	def subMont(aBar: BigUint, bBar: BigUint) -> BigUint {
+		return if(aBar.cmp(bBar) >= 0, aBar.sub(bBar), modN.sub(bBar.sub(aBar)));
+	}
+	def mulMont(aBar: BigUint, bBar: BigUint) -> BigUint {
+		return if(wd <= 32, mulCios(aBar, bBar), redc(aBar.mul(bBar)));
+	}
+	def sqMont(aBar: BigUint) -> BigUint {
+		return if(wd <= 32, mulCios(aBar, aBar), redc(aBar.sq()));
+	}
 	def mulMod(a: BigUint, b: BigUint) -> BigUint { return fromMont(mulMont(toMont(a), toMont(b))); }
-	def powMod(base: BigUint, exp: BigUint) -> BigUint {
-		if (modN.isOne()) return BigUints.ZERO;
-		var eb = exp.bitLen();
-		if (eb == 0) return BigUints.ONE;
-		var bBar = toMont(base), acc = bBar;
-		for (i = eb - 2; i >= 0; i--) {
-			acc = sqMont(acc);
-			if (exp.bit(i) == 1) acc = mulMont(acc, bBar);
-		}
-		return fromMont(acc);
-	}
+	def powMod(base: BigUint, exp: BigUint) -> BigUint { return BigPrime.powModMont(this, base, exp); }
 }

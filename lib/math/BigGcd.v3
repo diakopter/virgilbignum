@@ -1,7 +1,7 @@
 // Copyright 2026 Virgil authors. All rights reserved.
 // See LICENSE for details of Apache 2.0 license.
 
-// Möller (2008) symmetric det=+1 Half-GCD: sub-quadratic O(M(L)) gcd, egcd, modInv, rational reconstruction, and Cornacchia.
+// Möller (2008) symmetric det=+1 Half-GCD: sub-quadratic O(M(L) log L) gcd, egcd, modInv, rational reconstruction, and Cornacchia.
 private type HMat(m00: BigUint, m01: BigUint, m10: BigUint, m11: BigUint) #unboxed {
 	def isId() -> bool { return m01.isZero() && m10.isZero(); }
 	def apply(a: BigUint, b: BigUint) -> (BigUint, BigUint) {

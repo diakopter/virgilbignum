@@ -16,9 +16,24 @@ type BigRat(num: BigInt, den: BigUint) #unboxed {
 	def cmp(b: BigRat) -> int {
 		var sa = num.signum(), sb = b.num.signum();
 		if (sa != sb) return if(sa < sb, -1, 1);
-		return if(sa == 0, 0, num.mul(BigInts.fromUint(b.d())).cmp(b.num.mul(BigInts.fromUint(d()))));
+		if (sa == 0) return 0;
+		var da = d(), db = b.d();
+		if (num.mag.eq(b.num.mag) && da.eq(db)) return 0;
+		var ba = num.mag.bitLen() + db.bitLen(), bb = b.num.mag.bitLen() + da.bitLen();
+		if (ba > bb + 1) return sa;
+		if (bb > ba + 1) return 0 - sa;
+		var c = num.mag.mul(db).cmp(b.num.mag.mul(da));
+		return if(sa < 0, 0 - c, c);
 	}
-	def eq(b: BigRat) -> bool { return num.eq(b.num) && d().eq(b.d()); }
+	def eq(b: BigRat) -> bool { return cmp(b) == 0; }
+	def hash() -> int {
+		if (num.isZero()) return 0;
+		var da = d(), g = BigGcd.gcd(num.mag, da);
+		var cn = if(g.isOne(), num.mag, Big2Adic.divExact(num.mag, g));
+		var cd = if(g.isOne(), da, Big2Adic.divExact(da, g));
+		var h = cn.hash() * 31 ^ cd.hash();
+		return if(num.isNeg, ~h, h);
+	}
 	def add(b: BigRat) -> BigRat {
 		var da = d(), db = b.d();
 		if (num.isZero()) return BigRat(b.num, db);
@@ -114,6 +129,7 @@ component BigCrt {
 	def crtCoprime(rems: Range<BigUint>, mods: Range<BigUint>) -> (bool, BigUint, BigUint) {
 		var k = mods.length;
 		if (k == 0 || rems.length != k) return (false, BigUints.ZERO, BigUints.ONE);
+		for (i < k) if (mods[i].isZero()) return (false, BigUints.ZERO, BigUints.ONE);
 		var tree = buildProdTree(mods), top = tree.length - 1, totalM = tree[top][0];
 		var co: Array<BigUint> = [BigUints.ONE.rem(totalM)];
 		for (l = top - 1; l >= 0; l--) {

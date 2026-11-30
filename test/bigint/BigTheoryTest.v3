@@ -94,8 +94,16 @@ def test_roots_comb(t: LibTest) {
 		var ir2 = BigRootComb.iroot(exactP.addU32(1u), r);
 		t.assert(!ir2.1 && ir2.0.eq(base));
 	}
+	var irBigR = BigRootComb.iroot(BigUints.fromU32(5u), 0x80000000u);
+	t.assert(!irBigR.1 && irBigR.0.isOne());
+	var irH20 = BigRootComb.iroot(BigUints.ONE.shl(19 * 512), 512u);
+	t.assert(irH20.1 && irH20.0.eq(BigUints.ONE.shl(19)));
+
 	var pp1 = BigRootComb.perfectPower(BigUints.ONE.shl(90));
 	t.assert(pp1.0 && pp1.1.eq(BigUints.TWO) && pp1.2 == 90u);
+	var ppMix = BigRootComb.perfectPower(BigInts.fromInt(3).pow(15u).mag.shl(6));
+	t.assert(ppMix.0 && ppMix.1.eq(BigUints.fromU32(972u)) && ppMix.2 == 3u);
+	t.assert(!BigRootComb.perfectPower(BigUints.fromU32(3u).shl(2048)).0);
 	var m127 = BigUints.ONE.shl(127).sub(BigUints.ONE);
 	var pp2 = BigRootComb.perfectPower(m127.pow(5u));
 	t.assert(pp2.0 && pp2.1.eq(m127) && pp2.2 == 5u);
@@ -120,9 +128,20 @@ def test_roots_comb(t: LibTest) {
 def test_primes_cipolla(t: LibTest) {
 	var m127 = BigUints.ONE.shl(127).sub(BigUints.ONE), ctx = BigMod.new(m127);
 	var a = extRand(4, 0x22446688u), b = extRand(4, 0x11335577u);
-	var e1 = extRand(4, 0x99AACCE0u), e2 = extRand(4, 0x77553311u);
+	var e1 = extRand(8, 0x99AACCE0u), e2 = extRand(8, 0x77553311u);
 	t.assert(BigPrime.powModWin(ctx, a, e1).eq(ctx.powMod(a, e1)));
 	t.assert(BigPrime.multiPowMod(ctx, [a, b], [e1, e2]).eq(ctx.mulMod(ctx.powMod(a, e1), ctx.powMod(b, e2))));
+	// Test Pippenger 10-base multiPowMod on both odd (BigMont) and even (BigMod) moduli.
+	var bases = Array<BigUint>.new(10), exps = Array<BigUint>.new(10);
+	var oddExpected = BigUints.ONE, evenMod = BigMod.new(m127.sub(BigUints.ONE)), evenExpected = BigUints.ONE;
+	for (i < 10) {
+		bases[i] = extRand(4, 0x1000u + u32.!(i * 37));
+		exps[i] = extRand(3, 0x2000u + u32.!(i * 59));
+		oddExpected = ctx.mulMod(oddExpected, ctx.powMod(bases[i], exps[i]));
+		evenExpected = evenMod.mulMod(evenExpected, evenMod.powMod(bases[i], exps[i]));
+	}
+	t.assert(BigPrime.multiPowMod(ctx, bases, exps).eq(oddExpected));
+	t.assert(BigPrime.multiPowMod(evenMod, bases, exps).eq(evenExpected));
 
 	// Reject Carmichael numbers, base-2 strong pseudoprimes, Wieferich squares, and Lucas pseudoprimes.
 	var comps: Array<u32> = [0u, 1u, 4u, 323u, 377u, 561u, 1105u, 1729u, 1891u, 2047u, 2465u, 2821u, 3277u, 4033u, 5777u, 6601u, 8911u, 41041u, 1194649u, 12327121u];

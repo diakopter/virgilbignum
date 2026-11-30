@@ -1,0 +1,95 @@
+// Copyright 2026 Virgil authors. All rights reserved.
+// See LICENSE for details of Apache 2.0 license.
+
+// Schönhage-Strassen (1971) unbounded Fermat-ring FFT over Z/(2^M + 1)Z: O(L log L log log L) for all limb lengths.
+component BigFft {
+	// Reduces 0 <= x <= 2^{2M} modulo (2^M + 1) into canonical [0, 2^M] in one step.
+	private def reduceFermat(x: BigUint, mBits: int, twoMPlus1: BigUint) -> BigUint {
+		if (x.bitLen() <= mBits) return x;
+		var lo = Big2Adic.mod2k(x, mBits), hi = x.shr(mBits);
+		if (hi.isZero()) return lo;
+		return if(lo.cmp(hi) >= 0, lo.sub(hi), twoMPlus1.sub(hi.sub(lo)));
+	}
+	private def addFermat(a: BigUint, b: BigUint, mBits: int, twoMPlus1: BigUint) -> BigUint {
+		return reduceFermat(a.add(b), mBits, twoMPlus1);
+	}
+	private def subFermat(a: BigUint, b: BigUint, mBits: int, twoMPlus1: BigUint) -> BigUint {
+		return if(a.cmp(b) >= 0, a.sub(b), twoMPlus1.sub(b.sub(a)));
+	}
+	private def negFermat(a: BigUint, twoMPlus1: BigUint) -> BigUint {
+		return if(a.isZero(), BigUints.ZERO, twoMPlus1.sub(a));
+	}
+	// Multiplies a in [0, 2^M] by 2^{shift} mod (2^M + 1) for 0 <= shift < 2M using pure bit shifts.
+	private def mulPow2Fermat(a: BigUint, shift: int, mBits: int, twoMPlus1: BigUint) -> BigUint {
+		if (a.isZero() || shift == 0) return a;
+		var neg = shift >= mBits, s = if(neg, shift - mBits, shift);
+		var v = if(s == 0, a, reduceFermat(a.shl(s), mBits, twoMPlus1));
+		return if(neg, negFermat(v, twoMPlus1), v);
+	}
+	private def fft(a: Array<BigUint>, k: int, theta: int, mBits: int, twoMPlus1: BigUint, inv: bool) {
+		var n = 1 << u5.view(k), j = 0;
+		for (i = 1; i < n; i++) {
+			var bit = n >> 1;
+			while ((j & bit) != 0) { j ^= bit; bit >>= 1; }
+			j ^= bit;
+			if (i < j) { var t = a[i]; a[i] = a[j]; a[j] = t; }
+		}
+		for (len = 2; len <= n; len <<= 1) {
+			var half = len >> 1, step = theta * (n / len);
+			for (i = 0; i < n; i += len) {
+				for (r < half) {
+					var sh = if(r == 0, 0, if(inv, 2 * mBits - r * step, r * step));
+					var u = a[i + r], v = mulPow2Fermat(a[i + r + half], sh, mBits, twoMPlus1);
+					a[i + r] = addFermat(u, v, mBits, twoMPlus1);
+					a[i + r + half] = subFermat(u, v, mBits, twoMPlus1);
+				}
+			}
+		}
+		if (inv) {
+			var invSh = 2 * mBits - k;
+			for (i < n) a[i] = mulPow2Fermat(a[i], invSh, mBits, twoMPlus1);
+		}
+	}
+	private def packChunks(a: Range<u32>, wa: int, cw: int, n: int) -> Array<BigUint> {
+		var out = Array<BigUint>.new(n);
+		for (i < n) out[i] = BigUints.ZERO;
+		var idx = 0;
+		for (off = 0; off < wa; off += cw) {
+			var cl = if(wa - off < cw, wa - off, cw);
+			out[idx++] = BigUints.fromLimbs(a[off ... off + cl]);
+		}
+		return out;
+	}
+	private def params(wa: int, wb: int) -> (int, int, int, int) {
+		var outWords = wa + wb, maxW = if(wa > wb, wa, wb), k = 4;
+		while (k < 26 && (1 << u5.view(2 * k - 7)) < outWords) k++;
+		var k0 = 1 << u5.view(k - 1), cw = (maxW + k0 - 1) / k0;
+		if (cw < 1) cw = 1;
+		var minM = 64 * cw + k, theta = (minM + k0 - 1) / k0;
+		if (theta < 2) theta = 2;
+		var align = if(k0 >= 32, 1, 32 / k0);
+		theta = ((theta + align - 1) / align) * align;
+		return (k, cw, theta, theta * k0);
+	}
+	def mulRange(a: Range<u32>, wa: int, b: Range<u32>, wb: int) -> Array<u32> {
+		if (wa == 0 || wb == 0) return BigUints.NO_LIMBS;
+		var p = params(wa, wb), k = p.0, cw = p.1, theta = p.2, mBits = p.3, n = 1 << u5.view(k);
+		var twoMPlus1 = BigUints.ONE.shl(mBits).addU32(1u);
+		var fa = packChunks(a, wa, cw, n);
+		fft(fa, k, theta, mBits, twoMPlus1, false);
+		if (b == null) {
+			for (i < n) fa[i] = reduceFermat(fa[i].sq(), mBits, twoMPlus1);
+		} else {
+			var fb = packChunks(b, wb, cw, n);
+			fft(fb, k, theta, mBits, twoMPlus1, false);
+			for (i < n) fa[i] = reduceFermat(fa[i].mul(fb[i]), mBits, twoMPlus1);
+		}
+		fft(fa, k, theta, mBits, twoMPlus1, true);
+		var out = Array<u32>.new(wa + wb + 2);
+		for (i < n) if (!fa[i].isZero()) BigMul.addAt(out, fa[i].limbs, i * cw);
+		return out;
+	}
+	def sqRange(a: Range<u32>, wa: int) -> Array<u32> { return mulRange(a, wa, null, wa); }
+	def mul(a: BigUint, b: BigUint) -> BigUint { return BigUints.canon(mulRange(a.limbs, a.wordLen(), b.limbs, b.wordLen())); }
+	def sq(a: BigUint) -> BigUint { return BigUints.canon(sqRange(a.limbs, a.wordLen())); }
+}

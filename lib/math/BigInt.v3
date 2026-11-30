@@ -27,6 +27,7 @@ type BigInt(isNeg: bool, mag: BigUint) #unboxed {
 		return if(isNeg, 0 - mc, mc);
 	}
 	def eq(b: BigInt) -> bool { return cmp(b) == 0; }
+	def hash() -> int { return if(mag.isZero(), 0, if(isNeg, ~mag.hash(), mag.hash())); }
 	def min(b: BigInt) -> BigInt { return if(cmp(b) <= 0, this, b); }
 	def max(b: BigInt) -> BigInt { return if(cmp(b) >= 0, this, b); }
 
@@ -48,41 +49,47 @@ type BigInt(isNeg: bool, mag: BigUint) #unboxed {
 		return BigInts.of(negOut, mag.pow(exp));
 	}
 	// Arithmetic shifts: shl(s) = this * 2^s; shr(s) = floor(this / 2^s), matching Virgil signed >>.
-	def shl(s: int) -> BigInt {
-		if (s < 0) return shr(0 - s);
-		return BigInts.of(isNeg, mag.shl(s));
+	def shl(s: int) -> BigInt { return if(s < 0, shrMag(u32.view(0 - s)), shlMag(u32.!(s))); }
+	def shr(s: int) -> BigInt { return if(s < 0, shlMag(u32.view(0 - s)), shrMag(u32.!(s))); }
+	private def shlMag(s: u32) -> BigInt {
+		if (s == 0 || mag.isZero()) return BigInts.of(isNeg, mag);
+		return BigInts.of(isNeg, BigUints.shlMag(mag.limbs, mag.wordLen(), s));
 	}
-	def shr(s: int) -> BigInt {
-		if (s < 0) return shl(0 - s);
-		if (s == 0 || mag.isZero()) return this;
-		if (!isNeg) return BigInt(false, mag.shr(s));
-		return BigInt(true, mag.sub(BigUints.ONE).shr(s).addU32(1u));
+	private def shrMag(s: u32) -> BigInt {
+		if (mag.isZero()) return BigInts.ZERO;
+		if (s == 0) return BigInts.of(isNeg, mag);
+		if (!isNeg) return BigInt(false, BigUints.shrMag(mag.limbs, mag.wordLen(), s));
+		var m1 = mag.sub(BigUints.ONE);
+		return BigInt(true, BigUints.shrMag(m1.limbs, m1.wordLen(), s).addU32(1u));
 	}
 	// Infinite-precision two's-complement bitwise operations (-m == ~(m - 1)).
 	def testBit(idx: int) -> u1 {
 		if (idx < 0) return 0;
-		if (!isNeg) return mag.bit(idx);
+		if (!isNeg || mag.isZero()) return mag.bit(idx);
 		var tz = mag.ctz();
 		return if(idx < tz, 0, if(idx == tz, 1, u1.view(1u ^ mag.bit(idx))));
 	}
 	def bitNot() -> BigInt { return add(BigInts.ONE).neg(); }
 	def bitAnd(b: BigInt) -> BigInt {
+		var na = isNeg && !mag.isZero(), nb = b.isNeg && !b.mag.isZero();
 		var ua = BigInts.tcMag(this), ub = BigInts.tcMag(b);
-		if (!isNeg && !b.isNeg) return BigInt(false, ua.bitAnd(ub));
-		if (!isNeg && b.isNeg) return BigInt(false, ua.bitAndNot(ub));
-		if (isNeg && !b.isNeg) return BigInt(false, ub.bitAndNot(ua));
+		if (!na && !nb) return BigInt(false, ua.bitAnd(ub));
+		if (!na && nb) return BigInt(false, ua.bitAndNot(ub));
+		if (na && !nb) return BigInt(false, ub.bitAndNot(ua));
 		return BigInt(true, ua.bitOr(ub).addU32(1u));
 	}
 	def bitOr(b: BigInt) -> BigInt {
+		var na = isNeg && !mag.isZero(), nb = b.isNeg && !b.mag.isZero();
 		var ua = BigInts.tcMag(this), ub = BigInts.tcMag(b);
-		if (!isNeg && !b.isNeg) return BigInt(false, ua.bitOr(ub));
-		if (!isNeg && b.isNeg) return BigInt(true, ub.bitAndNot(ua).addU32(1u));
-		if (isNeg && !b.isNeg) return BigInt(true, ua.bitAndNot(ub).addU32(1u));
+		if (!na && !nb) return BigInt(false, ua.bitOr(ub));
+		if (!na && nb) return BigInt(true, ub.bitAndNot(ua).addU32(1u));
+		if (na && !nb) return BigInt(true, ua.bitAndNot(ub).addU32(1u));
 		return BigInt(true, ua.bitAnd(ub).addU32(1u));
 	}
 	def bitXor(b: BigInt) -> BigInt {
+		var na = isNeg && !mag.isZero(), nb = b.isNeg && !b.mag.isZero();
 		var ua = BigInts.tcMag(this), ub = BigInts.tcMag(b);
-		if (isNeg == b.isNeg) return BigInt(false, ua.bitXor(ub));
+		if (na == nb) return BigInt(false, ua.bitXor(ub));
 		return BigInt(true, ua.bitXor(ub).addU32(1u));
 	}
 

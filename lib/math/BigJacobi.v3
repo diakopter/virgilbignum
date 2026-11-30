@@ -1,7 +1,7 @@
 // Copyright 2026 Virgil authors. All rights reserved.
 // See LICENSE for details of Apache 2.0 license.
 
-// Sub-quadratic O(M(L)) Jacobi and Kronecker symbols via Möller (2008, §6) odd-denominator Half-GCD + mod-8 automaton.
+// Sub-quadratic O(M(L) log L) Jacobi and Kronecker symbols via Möller (2008, §6) odd-denominator Half-GCD + mod-8 automaton.
 private type JMat(m00: BigUint, m01: BigUint, m10: BigUint, m11: BigUint, detNeg: bool) #unboxed {
 	def isId() -> bool { return !detNeg && m01.isZero() && m10.isZero(); }
 	def apply(a: BigUint, b: BigUint) -> (BigUint, BigUint) {
@@ -119,7 +119,6 @@ component BigJacobi {
 		if (n.isOne()) return 1;
 		var u = a.modEuclid(n), v = n;
 		if (u.isZero()) return 0;
-		if (!BigGcd.gcd(u, v).isOne()) return 0;
 		var flip = 0;
 		while (!u.isZero()) {
 			var tz = u.ctz();

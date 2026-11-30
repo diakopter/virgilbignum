@@ -22,20 +22,20 @@ all_srcs=("${base_srcs[@]}" "${core_tests[@]}" "${ext_tests[@]}")
 
 timeout 2s v3i "${base_srcs[@]}" "${core_tests[@]}" -fatal >/dev/null
 timeout 2s v3i "${base_srcs[@]}" "${ext_tests[@]}" -fatal >/dev/null
-printf 'v3i        16/16 Big* tests ok\n'
+printf 'v3i        17/17 Big* tests ok\n'
 
 timeout 2s v3i -ra "${base_srcs[@]}" "${core_tests[@]}" -fatal >/dev/null
 timeout 2s v3i -ra "${base_srcs[@]}" "${ext_tests[@]}" -fatal >/dev/null
-printf 'v3i -ra    16/16 Big* tests ok\n'
+printf 'v3i -ra    17/17 Big* tests ok\n'
 
 timeout 2s v3c-x86-64-linux -heap-size=256m -program-name=BigIntLibTests -output="$build" "${all_srcs[@]}"
 timeout 2s "$build/BigIntLibTests" -fatal
-printf 'x86-64     16/16 Big* tests ok\n'
+printf 'x86-64     17/17 Big* tests ok\n'
 
 if command -v java >/dev/null 2>&1; then
     timeout 5s v3c-jar -program-name=BigIntJvmTests -output="$build" "${all_srcs[@]}"
     timeout 2s java -jar "$build/BigIntJvmTests.jar" -fatal >/dev/null
-    printf 'jvm        16/16 Big* tests ok\n'
+    printf 'jvm        17/17 Big* tests ok\n'
 fi
 
 # Verify full upstream drop-in co-compilation with ALL virgil/lib and virgil/test/lib modules:
@@ -54,13 +54,13 @@ timeout 2s v3c-x86-64-linux -heap-size=256m -program-name=FullVirgilLibTests -ou
 timeout 2s "$build/FullVirgilLibTests" -fatal >/dev/null
 printf 'x86-64     FullVirgilLib    ok\n'
 
-# Verify DivideByZeroException traps across all 8 invalid-divisor/modulus/root entrypoints:
+# Verify DivideByZeroException traps across all 10 invalid-divisor/modulus/root entrypoints:
 timeout 2s v3c-x86-64-linux -heap-size=64m -program-name=DivZeroCheck -output="$build" "$root"/lib/math/*.v3 "$dir"/DivZeroCheck.v3
-for m in 0 1 2 3 4 5 6 7; do
+for m in 0 1 2 3 4 5 6 7 8 9; do
     out_i=$(timeout 2s v3i "$root"/lib/math/*.v3 "$dir"/DivZeroCheck.v3 "$m" 2>&1 || true)
     [[ "$out_i" == *"!DivideByZeroException"* ]] || { echo "FAIL: v3i DivZeroCheck mode $m" >&2; exit 1; }
     if timeout 2s "$build/DivZeroCheck" "$m" >/dev/null 2>&1; then
         echo "FAIL: x86-64 DivZeroCheck mode $m did not trap" >&2; exit 1
     fi
 done
-printf 'div-zero   8/8 v3i+x86-64   ok\n'
+printf 'div-zero   10/10 v3i+x86-64 ok\n'

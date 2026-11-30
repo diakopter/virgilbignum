@@ -4,6 +4,7 @@
 def ET = LibTests.register("BigExt", _, _);
 def EX = [
 	ET("ntt_mul_and_sq", test_ntt),
+	ET("fft_toom3_mullow_divscaled", test_fft_toom_mullow),
 	ET("twos_comp_and_radix36", test_bits_radix),
 	ET("hensel_2adic_divexact_mont", test_2adic_mont),
 	ET("bigrat_and_crt_trees", test_rat_crt),
@@ -30,6 +31,50 @@ def test_ntt(t: LibTest) {
 	var expected = BigUints.ONE.shl(6400).sub(BigUints.ONE.shl(3201)).addU32(1u);
 	t.assert(BigNtt.sq(allF).eq(expected));
 	t.assert(allF.sq().eq(expected));
+	// Overlap-add unbalanced NTT: 350 x 100 limbs.
+	var ua = extRand(350, 0x13579BDFu), ub = extRand(100, 0x2468ACE1u);
+	t.assert(BigNtt.mul(ua, ub).eq(BigFft.mul(ua, ub)));
+	t.assert(ua.mul(ub).eq(ub.mul(ua)));
+}
+
+def test_fft_toom_mullow(t: LibTest) {
+	// Schönhage-Strassen Fermat-ring FFT + Toom-3 + scratch Karatsuba + Mulders mulLow/mulMid + divOnly.
+	for (w in [13, 24, 35, 36, 53, 95, 128]) {
+		var a = extRand(w, 0xCAFE0000u + u32.!(w)), b = extRand(w, 0xBABE0000u + u32.!(w * 3));
+		var p = a.mul(b), s = a.sq();
+		t.assert(a.add(b).sq().eq(s.add(p.shl(1)).add(b.sq())));
+		t.assert(BigFft.mul(a, b).eq(p) && BigFft.sq(a).eq(s));
+	}
+	// Max-carry all-0xFFFFFFFFu across Karatsuba (25 limbs) and Toom-3 (50 limbs) + Fermat FFT.
+	for (bits in [800, 1600]) {
+		var f = BigUints.ONE.shl(bits).sub(BigUints.ONE);
+		var expSq = BigUints.ONE.shl(bits * 2).sub(BigUints.ONE.shl(bits + 1)).addU32(1u);
+		t.assert(f.sq().eq(expSq) && BigFft.sq(f).eq(expSq));
+	}
+	// Unbalanced Toom-3 (48 x 25) and sliced (120 x 19) commutativity + distributivity.
+	var t48 = extRand(48, 0x11112222u), t25 = extRand(25, 0x33334444u), t19 = extRand(19, 0x55556666u);
+	t.assert(t48.mul(t25.add(t19)).eq(t48.mul(t25).add(t48.mul(t19))));
+	var s120 = extRand(120, 0x77778888u);
+	t.assert(s120.mul(t19).eq(t19.mul(s120)));
+
+	// Mulders mulLow & mulMid exactness across all thresholds.
+	var ma = extRand(70, 0xAAAABBBBu), mb = extRand(68, 0xCCCCDDDDu), full = ma.mul(mb);
+	for (kw in [1, 7, 20, 21, 35, 64, 130]) {
+		var lo = BigUints.canon(BigMul.mulLow(ma.limbs, ma.wordLen(), mb.limbs, mb.wordLen(), kw));
+		t.assert(lo.eq(Big2Adic.mod2k(full, kw * 32)));
+	}
+	t.assert(BigMul.mulMid(ma, mb, 15, 29).eq(Big2Adic.mod2k(full.shr(15 * 32), 29 * 32)));
+
+	// Truncated divisor-scaling divRem and O(M(delta)) divOnly on 128-limb divisor.
+	var dBig = extRand(128, 0x98765432u);
+	for (qw in [2, 5, 20]) {
+		var qExp = extRand(qw, 0xABCDEF00u + u32.!(qw)), rExp = dBig.sub(BigUints.fromU32(7u));
+		var num = qExp.mul(dBig).add(rExp);
+		var qr = num.divRem(dBig);
+		t.assert(qr.0.eq(qExp) && qr.1.eq(rExp) && num.div(dBig).eq(qExp));
+		var exactM = qExp.mul(dBig);
+		t.assert(exactM.div(dBig).eq(qExp) && exactM.sub(BigUints.ONE).div(dBig).eq(qExp.sub(BigUints.ONE)));
+	}
 }
 
 def test_bits_radix(t: LibTest) {
@@ -51,11 +96,16 @@ def test_bits_radix(t: LibTest) {
 	t.assert(x.add(x.bitNot()).eq(BigInts.NEG_ONE));
 
 	var bigVal = BigInts.of(true, extRand(20, 0xCAFE5678u));
-	for (base in [2, 3, 5, 7, 8, 10, 12, 16, 20, 32, 36]) {
+	for (base in [2, 3, 4, 5, 7, 8, 10, 12, 16, 20, 32, 36]) {
 		var s = bigVal.toRadix(base), pr = BigInts.parseRadix(s, 0, base);
 		t.asserteq(s.length, pr.0);
 		t.assert(bigVal.eq(pr.1));
 	}
+	// int.min shift safety and canonical hash invariance.
+	t.assert(BigUints.ONE.shl(int.min).isZero() && BigUints.ZERO.shr(int.min).isZero());
+	t.assert(BigInts.ONE.shl(int.min).isZero() && BigInts.NEG_ONE.shl(int.min).eq(BigInts.NEG_ONE) && BigInts.ZERO.shr(int.min).isZero());
+	t.asserteq(BigUints.fromU32(42u).hash(), BigUint([42u, 0u, 0u]).hash());
+	t.asserteq(BigInts.ZERO.hash(), BigInt(true, BigUints.ZERO).hash());
 }
 
 def test_2adic_mont(t: LibTest) {
@@ -73,14 +123,23 @@ def test_2adic_mont(t: LibTest) {
 	var r5 = Big2Adic.rootOdd2Adic(oddA, 5u, 300);
 	t.assert(r5.0 && Big2Adic.powMod2k(r5.1, 5u, 300).eq(Big2Adic.mod2k(oddA, 300)));
 
-	var f1 = extRand(15, 0x12344321u).shl(19), f2 = extRand(21, 0x87655678u);
-	t.assert(Big2Adic.divExact(f1.mul(f2), f1).eq(f2));
+	var f1 = extRand(15, 0x12344321u).shl(19), f2 = extRand(21, 0x87655678u), prodF = f1.mul(f2);
+	t.assert(Big2Adic.divExact(prodF, f1).eq(f2));
+	var chkOk = Big2Adic.divExactChecked(prodF, f1);
+	t.assert(chkOk.0 && chkOk.1.eq(f2));
+	t.assert(!Big2Adic.divExactChecked(prodF.addU32(1u), f1).0);
+	t.assert(!Big2Adic.divExactChecked(prodF.add(BigUints.ONE.shl(19)), f1).0);
+	var eBig = extRand(8, 0x11223344u);
+	t.assert(Big2Adic.powMod2kBig(oddA, eBig.add(BigUints.ONE.shl(254)), 256).eq(Big2Adic.powMod2kBig(oddA, eBig, 256)));
 
-	var m521 = BigUints.ONE.shl(521).sub(BigUints.ONE);
-	var bMod = BigMod.new(m521), bMont = BigMont.new(m521);
-	var base = extRand(17, 0x99887766u), exp = extRand(6, 0x44332211u);
-	t.assert(bMod.mulMod(base, exp).eq(bMont.mulMod(base, exp)));
-	t.assert(bMod.powMod(base, exp).eq(bMont.powMod(base, exp)));
+	// Test both CIOS BigMont (wd = 17 <= 32) and Mulders REDC BigMont (wd = 35 > 32).
+	for (bits in [521, 1103]) {
+		var modM = BigUints.ONE.shl(bits).sub(BigUints.fromU32(9u));
+		var bMod = BigMod.new(modM), bMont = BigMont.new(modM);
+		var base = extRand(17, 0x99887766u), exp = extRand(8, 0x44332211u);
+		t.assert(bMod.mulMod(base, exp).eq(bMont.mulMod(base, exp)));
+		t.assert(bMod.powMod(base, exp).eq(bMont.powMod(base, exp)));
+	}
 }
 
 def test_rat_crt(t: LibTest) {
@@ -91,6 +150,9 @@ def test_rat_crt(t: LibTest) {
 	var pr = BigRats.parse("-7/3", 0);
 	t.asserteq(4, pr.0);
 	t.assert(r1.eq(pr.1));
+	t.assert(BigRat(BigInts.ZERO, BigUints.TWO).eq(BigRats.ZERO));
+	var unred = BigRat(BigInts.fromInt(-14), BigUints.fromU32(6u));
+	t.assert(unred.eq(r1) && unred.hash() == r1.hash());
 
 	// Exact 20th harmonic number H_20 = 55835135 / 15519504.
 	var h = BigRats.ZERO;

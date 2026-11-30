@@ -22,10 +22,35 @@ component BigRootComb {
 	}
 	// Truncated-mantissa floor(m / x^{r-1}) in O(log r * M(prec)) without forming B-bit powers.
 	private def approxDivPow(m: BigUint, x: BigUint, rMinus1: u32, prec: int) -> BigUint {
-		var d = fpPow(x, rMinus1, prec), db = d.mant.bitLen(), mb = m.bitLen();
+		var d = fpPow(x, rMinus1, prec), mb = m.bitLen();
 		var shiftM = if(mb > prec * 2, mb - prec * 2, 0);
 		var q = m.shr(shiftM).div(d.mant);
 		return q.shl(shiftM - d.exp2);
+	}
+	private def fpLe(a: FpMant, m: BigUint) -> bool {
+		if (a.mant.isZero()) return true;
+		var ab = a.mant.bitLen() + a.exp2, mb = m.bitLen();
+		if (ab != mb) return ab < mb;
+		return a.mant.cmp(m.shr(a.exp2)) <= 0;
+	}
+	private def fpMatch(c: BigUint, r: u32, cur: BigUint, prec: int) -> bool {
+		var a = fpPow(c, r, prec);
+		if (a.exp2 == 0) return a.mant.eq(cur);
+		var ab = a.mant.bitLen() + a.exp2, cb = cur.bitLen();
+		if (cb < ab || cb > ab + 1) return false;
+		var top = cur.shr(a.exp2);
+		if (top.cmp(a.mant) < 0) return false;
+		return top.sub(a.mant).cmp(BigUints.fromU64(12uL * u64.!(r))) <= 0;
+	}
+	private def exactPowEq(c: BigUint, r: u32, cur: BigUint) -> bool {
+		if (Big2Adic.powMod2k(c, r, 64).toU64() != cur.toU64()) return false;
+		var b = cur.bitLen(), prec = 64;
+		while (prec < (b >> 2)) {
+			if (!fpMatch(c, r, cur, prec)) return false;
+			if (!Big2Adic.powMod2k(c, r, prec).eq(Big2Adic.mod2k(cur, prec))) return false;
+			prec <<= 2;
+		}
+		return fpMatch(c, r, cur, 96) && c.pow(r).eq(cur);
 	}
 	private def irootApprox(m: BigUint, r: u32) -> BigUint {
 		var mb = m.bitLen(), h = (mb - 1) / int.!(r) + 1, lr = BigUints.bitLen32(r);
@@ -35,13 +60,13 @@ component BigRootComb {
 		}
 		var prec = h + lr + 20;
 		if (h <= lr + 6) {
-			var x = BigUints.ONE.shl(h);
-			while (true) {
-				var q = approxDivPow(m, x, r - 1u, prec);
-				var nx = x.mulU32(r - 1u).add(q).divRemU32(r).0;
-				if (nx.cmp(x) >= 0) return x;
-				x = nx;
+			var lo = 1uL << u6.view(h - 1), hi = (1uL << u6.view(h)) - 1uL;
+			while (lo < hi) {
+				var mid = lo + ((hi - lo + 1uL) >> 1);
+				if (fpLe(fpPow(BigUints.fromU64(mid), r, prec), m)) lo = mid;
+				else hi = mid - 1uL;
 			}
+			return BigUints.fromU64(lo);
 		}
 		var k = (h - lr - 2) >> 1;
 		var s1 = irootApprox(m.shr(k * int.!(r)), r);
@@ -49,14 +74,25 @@ component BigRootComb {
 		var q = approxDivPow(m, x, r - 1u, prec);
 		return x.mulU32(r - 1u).add(q).divRemU32(r).0;
 	}
+	private def tryOddRootPrime(cur: BigUint, pu: u32) -> (bool, BigUint) {
+		if (pu == 2u) { var s = cur.isqrt(); return (s.sq().eq(cur), s); }
+		if (u64.!(pu) >= u64.!(cur.bitLen())) return (false, BigUints.ZERO);
+		var cand = irootApprox(cur, pu);
+		for (d = 0; d <= 2; d++) {
+			var c = if(d == 0, cand, if(d == 1, cand.addU32(1u), cand.sub(BigUints.ONE)));
+			if (c.cmp(BigUints.fromU32(3u)) < 0 || !c.isOdd()) continue;
+			if (exactPowEq(c, pu, cur)) return (true, c);
+		}
+		return (false, BigUints.ZERO);
+	}
 
-	// Exact integer r-th root: returns (s = floor(m^{1/r}), s^r == m) in O(log r * M(L)).
+	// Exact integer r-th root: returns (s = floor(m^{1/r}), s^r == m) in O(M(L)).
 	def iroot(m: BigUint, r: u32) -> (BigUint, bool) {
 		if (r == 0) return (BigUints.ZERO, (1u / r) == 0);
 		if (r == 1u || m.cmp(BigUints.ONE) <= 0) return (m, true);
 		if (r == 2u) { var s = m.isqrt(); return (s, s.sq().eq(m)); }
-		if (int.!(r) >= m.bitLen()) return (BigUints.ONE, false);
-		var s = irootApprox(m, r).addU32(1u);
+		if (u64.!(r) >= u64.!(m.bitLen())) return (BigUints.ONE, false);
+		var s = irootApprox(m, r);
 		while (s.pow(r).cmp(m) > 0) s = s.sub(BigUints.ONE);
 		while (s.addU32(1u).pow(r).cmp(m) <= 0) s = s.addU32(1u);
 		return (s, s.pow(r).eq(m));
@@ -65,22 +101,38 @@ component BigRootComb {
 	// Bernstein (1998) perfect-power test: returns (isPower, base, maxExp) with m == base^maxExp, maxExp >= 2.
 	def perfectPower(mIn: BigUint) -> (bool, BigUint, u32) {
 		if (mIn.cmp(BigUints.fromU32(4u)) < 0) return (false, mIn, 1u);
-		if (mIn.popcnt() == 1) return (true, BigUints.TWO, u32.!(mIn.bitLen() - 1));
-		var cur = mIn, expAcc = 1u, maxB = cur.bitLen();
-		var comp = Array<bool>.new(maxB + 1);
-		for (p = 2; p <= cur.bitLen(); p++) {
+		var v = u32.!(mIn.ctz()), cur = mIn.shr(int.!(v)), expAcc = 1u;
+		if (cur.isOne()) return (true, BigUints.TWO, v);
+		if (v > 0) {
+			var vRem = v, p = 2u;
+			while (p * p <= vRem) {
+				if (vRem % p == 0) {
+					while (vRem % p == 0) {
+						var rt = tryOddRootPrime(cur, p);
+						if (!rt.0) break;
+						vRem /= p; cur = rt.1; expAcc *= p;
+					}
+					while (vRem % p == 0) vRem /= p;
+				}
+				p += if(p == 2u, 1u, 2u);
+			}
+			if (vRem > 1u) {
+				var rt = tryOddRootPrime(cur, vRem);
+				if (rt.0) { cur = rt.1; expAcc *= vRem; vRem = 1u; }
+			}
+			if (expAcc == 1u) return (false, mIn, 1u);
+			return (true, cur.shl(int.!(v / expAcc)), expAcc);
+		}
+		while (true) { var s = cur.isqrt(); if (!s.sq().eq(cur)) break; cur = s; expAcc *= 2u; }
+		var maxB = cur.bitLen(), comp = Array<bool>.new(maxB + 1);
+		for (p = 3; p <= cur.bitLen(); p += 2) {
 			if (p < comp.length && comp[p]) continue;
-			if (p < comp.length) { for (j = p * 2; j < comp.length; j += p) comp[j] = true; }
+			if (p < comp.length) { for (j = p * 3; j < comp.length; j += p * 2) comp[j] = true; }
 			var pu = u32.!(p);
 			while (p <= cur.bitLen()) {
-				var cand = irootApprox(cur, pu), mLow = cur.toU64(), matched = false;
-				for (d = 0; d <= 2; d++) {
-					var c = if(d == 0, cand, if(d == 1, cand.addU32(1u), cand.sub(BigUints.ONE)));
-					if (c.cmp(BigUints.TWO) < 0) continue;
-					if (Big2Adic.powMod2k(c, pu, 64).toU64() != mLow) continue;
-					if (c.pow(pu).eq(cur)) { cur = c; expAcc *= pu; matched = true; break; }
-				}
-				if (!matched) break;
+				var rt = tryOddRootPrime(cur, pu);
+				if (!rt.0) break;
+				cur = rt.1; expAcc *= pu;
 			}
 		}
 		return if(expAcc > 1u, (true, cur, expAcc), (false, mIn, 1u));

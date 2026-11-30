@@ -1,0 +1,90 @@
+// Verification probe for Phase 1 & Phase 2 kernel upgrades against baseline dadf6d8.
+
+def putKV(k: string, v: int) {
+	System.puts(k); System.puts("="); System.puti(v); System.ln();
+}
+
+def probeRand(words: int, seed: u32) -> BigUint {
+	var a = Array<u32>.new(words), x = seed;
+	for (i < words) { x ^= x << 13; x ^= x >> 17; x ^= x << 5; a[i] = x; }
+	if (words > 0 && a[words - 1] == 0) a[words - 1] = 0x80000001u;
+	return BigUints.canon(a);
+}
+
+def main(args: Array<string>) -> int {
+	// 1. Re-test every crash / discrepancy from p01 & p02:
+	var irMax = BigRootComb.iroot(BigUints.fromU32(5u), 0x80000000u);
+	if (irMax.1 || !irMax.0.isOne()) return 10;
+	putKV("iroot_r2pow31_ok", 1);
+
+	if (!BigUints.ONE.shl(int.min).isZero()) return 11;
+	if (!BigInts.NEG_ONE.shl(int.min).eq(BigInts.NEG_ONE)) return 12;
+	if (!BigUints.ZERO.shr(int.min).isZero()) return 13;
+	putKV("shl_shr_intmin_ok", 1);
+
+	var rz = BigRat(BigInts.ZERO, BigUints.TWO);
+	putKV("rat_eq_zero", if(rz.eq(BigRats.ZERO) && rz.hash() == BigRats.ZERO.hash(), 1, 0));
+
+	// Verify BigFmt.toDec on ONE.shl(1740262) (523,872 decimal digits; trapped at p02 in baseline):
+	var tFmt0 = System.ticksUs();
+	var hugeStr = BigUints.ONE.shl(1740262).toString();
+	var dtFmt = System.ticksUs() - tFmt0;
+	putKV("fmt_1740262_digits", hugeStr.length);
+	putKV("fmt_1740262_us", dtFmt);
+
+	// 2. Scaling of perfectPower on even (3 << s) and odd ((3 << s) + 1) non-powers:
+	for (s in [512, 1024, 2048, 4096, 8192]) {
+		var mEven = BigUints.fromU32(3u).shl(s);
+		var t0 = System.ticksUs();
+		var ppE = BigRootComb.perfectPower(mEven);
+		var dtE = System.ticksUs() - t0;
+		if (ppE.0) return 20;
+		System.puts("perfectPower_even_"); System.puti(s); System.puts("_us="); System.puti(dtE); System.ln();
+
+		var mOdd = mEven.addU32(1u);
+		var t1 = System.ticksUs();
+		var ppO = BigRootComb.perfectPower(mOdd);
+		var dtO = System.ticksUs() - t1;
+		if (ppO.0) return 21;
+		System.puts("perfectPower_odd_"); System.puti(s); System.puts("_us="); System.puti(dtO); System.ln();
+	}
+
+	// 3. Scaling of iroot base-case bisection (h = 20 <= lr + 6):
+	for (r in [1024u, 2048u, 4096u, 8192u]) {
+		var m = BigUints.ONE.shl(19 * int.!(r));
+		var t0 = System.ticksUs();
+		var ir = BigRootComb.iroot(m, r);
+		var dt = System.ticksUs() - t0;
+		if (!ir.1 || !ir.0.eq(BigUints.ONE.shl(19))) return 30;
+		System.puts("iroot_h20_r"); System.puti(int.!(r)); System.puts("_us="); System.puti(dt); System.ln();
+	}
+
+	// 4. Kernel timings: Montgomery NTT vs Fermat FFT (2048 limbs), unbalanced NTT (8192 x 128), and O(M(delta)) divOnly:
+	var a2k = probeRand(2048, 0x13572468u), b2k = probeRand(2048, 0x24681357u);
+	var tn0 = System.ticksUs();
+	var pNtt = BigNtt.mul(a2k, b2k);
+	var dtNtt = System.ticksUs() - tn0;
+	var tf0 = System.ticksUs();
+	var pFft = BigFft.mul(a2k, b2k);
+	var dtFft = System.ticksUs() - tf0;
+	if (!pNtt.eq(pFft)) return 40;
+	putKV("ntt_2048w_us", dtNtt);
+	putKV("fft_2048w_us", dtFft);
+
+	var a8k = probeRand(8192, 0xAAAA1111u), b128 = probeRand(128, 0xBBBB2222u);
+	var tu0 = System.ticksUs();
+	var pUnbal = a8k.mul(b128);
+	var dtUnbal = System.ticksUs() - tu0;
+	if (!pUnbal.eq(BigFft.mul(a8k, b128))) return 41;
+	putKV("unbal_ntt_8192x128_us", dtUnbal);
+
+	var d4k = probeRand(4096, 0xCCCC3333u), q16 = probeRand(16, 0xDDDD4444u);
+	var dividend = d4k.mul(q16).add(d4k.shr(1));
+	var td0 = System.ticksUs();
+	var qGot = dividend.div(d4k);
+	var dtDivOnly = System.ticksUs() - td0;
+	if (!qGot.eq(q16)) return 42;
+	putKV("divOnly_4112w_by_4096w_us", dtDivOnly);
+
+	return 0;
+}
